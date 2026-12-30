@@ -1,9 +1,7 @@
 use windows::core::{implement, PCWSTR, Result};
 use windows::Win32::Foundation::{
-    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL,
-    S_OK,
+    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINTL, S_OK,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
 };
@@ -18,14 +16,13 @@ use windows::Win32::UI::Shell::{
 };
 
 pub trait DropTargetCallback {
-    fn on_drag_over(&self, client_x: i32, client_y: i32) -> DROPEFFECT;
+    fn on_drag_over(&self, screen_x: i32, screen_y: i32) -> DROPEFFECT;
     fn on_drag_leave(&self);
-    fn on_drop(&self, client_x: i32, client_y: i32, paths: Vec<String>);
+    fn on_drop(&self, screen_x: i32, screen_y: i32, paths: Vec<String>);
 }
 
 #[implement(IDropTarget)]
 struct NativeDropTarget {
-    hwnd: HWND,
     cb: Box<dyn DropTargetCallback>,
 }
 
@@ -39,11 +36,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
     ) -> Result<()> {
         let has_files = pdataobj.map(data_object_has_hdrop).unwrap_or(false);
         let effect = if has_files {
-            let mut cpt = POINT { x: pt.x, y: pt.y };
-            unsafe {
-                let _ = ScreenToClient(self.hwnd, &mut cpt);
-            }
-            self.cb.on_drag_over(cpt.x, cpt.y)
+            self.cb.on_drag_over(pt.x, pt.y)
         } else {
             DROPEFFECT_NONE
         };
@@ -61,11 +54,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let mut cpt = POINT { x: pt.x, y: pt.y };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut cpt);
-        }
-        let effect = self.cb.on_drag_over(cpt.x, cpt.y);
+        let effect = self.cb.on_drag_over(pt.x, pt.y);
         if !pdweffect.is_null() {
             unsafe {
                 *pdweffect = effect;
@@ -86,16 +75,10 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let mut cpt = POINT { x: pt.x, y: pt.y };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut cpt);
-        }
-        let paths = pdataobj
-            .map(extract_hdrop_paths)
-            .unwrap_or_default();
+        let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
         self.cb.on_drag_leave();
         if !paths.is_empty() {
-            self.cb.on_drop(cpt.x, cpt.y, paths);
+            self.cb.on_drop(pt.x, pt.y, paths);
             if !pdweffect.is_null() {
                 unsafe {
                     *pdweffect = DROPEFFECT_MOVE;
@@ -150,7 +133,7 @@ fn extract_hdrop_paths(obj: &IDataObject) -> Vec<String> {
 }
 
 pub fn register_drop_target(hwnd: HWND, cb: Box<dyn DropTargetCallback>) -> bool {
-    let target: IDropTarget = NativeDropTarget { hwnd, cb }.into();
+    let target: IDropTarget = NativeDropTarget { cb }.into();
     unsafe { RegisterDragDrop(hwnd, &target).is_ok() }
 }
 

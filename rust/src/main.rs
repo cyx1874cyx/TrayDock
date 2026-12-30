@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, IsWindow, KillTimer, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -959,7 +959,7 @@ impl AppController {
                 self.settings_win = None;
                 return true;
             }
-            WM_DISPLAYCHANGE => {
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 self.refresh_folders_and_ui();
                 return true;
             }

@@ -6,7 +6,7 @@ use crate::render::{Color, LayeredSurface, RenderContext};
 use crate::taskbar::{
     compute_dock_bounds, detect_taskbar_edge, embed_as_taskbar_child, find_taskbar_hwnd,
     get_dpi_scale, get_primary_display_metrics, get_taskbar_rect, harden_overlay_window,
-    resolve_dock_edge, DockEdge, RectI,
+    is_taskbar_light_theme, resolve_dock_edge, DockEdge, RectI,
 };
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -595,13 +595,23 @@ impl DockWindow {
             }
         }
 
+        // Detect Windows 11 light taskbar theme so controls stay crisp & legible on light backgrounds
+        let light_tb = self.embedded && is_taskbar_light_theme();
+
         // Subtle drag handle pill
         let handle_alpha = if self.hover_target == HitTarget::DragHandle || self.dragging {
-            0.85
+            0.92
         } else if self.mouse_inside {
-            0.5
+            if light_tb { 0.72 } else { 0.62 }
+        } else if light_tb {
+            0.46
         } else {
-            0.22
+            0.34
+        };
+        let handle_col = if light_tb {
+            Color::rgba(24, 28, 36, handle_alpha)
+        } else {
+            Color::rgba(255, 255, 255, handle_alpha)
         };
         if !is_horiz {
             let gw = 18.0 * s;
@@ -612,7 +622,7 @@ impl DockWindow {
                 gw,
                 gh,
                 gh * 0.5,
-                Color::rgba(255, 255, 255, handle_alpha),
+                handle_col,
             );
         } else {
             let gw = 3.0 * s;
@@ -623,7 +633,7 @@ impl DockWindow {
                 gw,
                 gh,
                 gw * 0.5,
-                Color::rgba(255, 255, 255, handle_alpha),
+                handle_col,
             );
         }
 
@@ -678,8 +688,18 @@ impl DockWindow {
                         1.5 * s,
                     );
                 } else if is_active {
-                    self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.13));
-                    self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.10), 1.0);
+                    let active_bg = if light_tb {
+                        Color::rgba(0, 0, 0, 0.11)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.13)
+                    };
+                    let active_bd = if light_tb {
+                        Color::rgba(0, 0, 0, 0.12)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.10)
+                    };
+                    self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, active_bg);
+                    self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, active_bd, 1.0);
                     // Active accent pill indicator
                     let pill_t = 3.0 * s;
                     let pill_l = 18.0 * s;
@@ -708,8 +728,18 @@ impl DockWindow {
                         );
                     }
                 } else if is_hover {
-                    self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.09));
-                    self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.06), 1.0);
+                    let hover_bg = if light_tb {
+                        Color::rgba(0, 0, 0, 0.075)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.09)
+                    };
+                    let hover_bd = if light_tb {
+                        Color::rgba(0, 0, 0, 0.08)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.06)
+                    };
+                    self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, hover_bg);
+                    self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, hover_bd, 1.0);
                 }
 
                 let scale_mul = self.icon_scales.get(i).copied().unwrap_or(1.0);
@@ -748,20 +778,30 @@ impl DockWindow {
         self.surface.pop_clip();
 
         // Bottom quiet utility buttons (+ and Settings)
-        let util_alpha = if self.mouse_inside { 0.92 } else { 0.65 };
+        let util_alpha = if self.mouse_inside {
+            if light_tb { 0.96 } else { 0.95 }
+        } else if light_tb {
+            0.80
+        } else {
+            0.76
+        };
+        let util_col = if light_tb {
+            Color::rgba(24, 28, 36, util_alpha)
+        } else {
+            Color::rgba(240, 240, 244, util_alpha)
+        };
+        let util_hover_bg = if light_tb {
+            Color::rgba(0, 0, 0, 0.09)
+        } else {
+            Color::rgba(255, 255, 255, 0.12)
+        };
         for (target, rect, glyph) in [
             (HitTarget::BtnAdd, self.btn_add_rect, "\u{E710}"),
             (HitTarget::BtnSettings, self.btn_settings_rect, "\u{E713}"),
         ] {
             if self.hover_target == target {
-                self.surface.fill_rounded_rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    6.0 * s,
-                    Color::rgba(255, 255, 255, 0.10),
-                );
+                self.surface
+                    .fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, 6.0 * s, util_hover_bg);
             }
             self.surface.draw_fluent_icon(
                 ctx,
@@ -770,8 +810,8 @@ impl DockWindow {
                 rect.y,
                 rect.w,
                 rect.h,
-                14.0 * s,
-                Color::rgba(238, 238, 238, util_alpha),
+                14.5 * s,
+                util_col,
             );
         }
 
@@ -1084,15 +1124,40 @@ impl DockWindow {
         None
     }
 
-    fn on_ole_drag_over(&mut self, cx: i32, cy: i32) -> windows::Win32::System::Ole::DROPEFFECT {
-        let hit = self.hit_test(cx as f32, cy as f32);
-        let next_idx = match hit {
-            HitTarget::Folder(idx) => Some(idx),
-            _ => None,
-        };
-        if next_idx != self.drop_hover_index {
+    fn folder_index_at_screen(&self, sx: i32, sy: i32) -> Option<usize> {
+        let lx = (sx - self.screen_bounds.x) as f32;
+        let ly = (sy - self.screen_bounds.y) as f32;
+        if let HitTarget::Folder(idx) = self.hit_test(lx, ly) {
+            return Some(idx);
+        }
+        // Fallback when hovering slightly inside list_viewport gaps/edges
+        if !self.folders.is_empty() && self.list_viewport.contains(lx, ly) {
+            let is_horiz = self.edge.is_horizontal();
+            let mut best: Option<(usize, f32)> = None;
+            for (i, r) in self.folder_rects.iter().enumerate() {
+                let d = if is_horiz {
+                    (lx - (r.x + r.w * 0.5)).abs()
+                } else {
+                    (ly - (r.y + r.h * 0.5)).abs()
+                };
+                if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                    best = Some((i, d));
+                }
+            }
+            if let Some((idx, _)) = best {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn on_ole_drag_over(&mut self, sx: i32, sy: i32) -> windows::Win32::System::Ole::DROPEFFECT {
+        let lx = (sx - self.screen_bounds.x) as f32;
+        let ly = (sy - self.screen_bounds.y) as f32;
+        let next_idx = self.folder_index_at_screen(sx, sy);
+        self.mouse_pos = Some((lx, ly));
+        if next_idx != self.drop_hover_index || self.wave_enabled {
             self.drop_hover_index = next_idx;
-            self.mouse_pos = Some((cx as f32, cy as f32));
             self.recompute_target_scales();
             self.last_anim_tick = Instant::now();
             unsafe {
@@ -1112,7 +1177,7 @@ impl DockWindow {
     }
 
     fn on_ole_drag_leave(&mut self) {
-        if self.drop_hover_index.is_some() {
+        if self.drop_hover_index.is_some() || self.mouse_pos.is_some() {
             self.drop_hover_index = None;
             self.mouse_pos = None;
             self.recompute_target_scales();
@@ -1128,12 +1193,13 @@ impl DockWindow {
         }
     }
 
-    fn on_ole_drop(&mut self, cx: i32, cy: i32, paths: Vec<String>) {
+    fn on_ole_drop(&mut self, sx: i32, sy: i32, paths: Vec<String>) {
         self.drop_hover_index = None;
+        self.mouse_pos = None;
         if paths.is_empty() {
             return;
         }
-        if let HitTarget::Folder(idx) = self.hit_test(cx as f32, cy as f32) {
+        if let Some(idx) = self.folder_index_at_screen(sx, sy) {
             if let Some(f) = self.folders.get(idx) {
                 self.pending_events.push(DockEvent::DropFilesOnFolder {
                     target_folder: f.path.clone(),
