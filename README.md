@@ -1,32 +1,51 @@
 # TrayDock
 
-把常用文件夹固定到 Windows 11 任务栏，悬停或单击图标就能打开多级菜单。支持竖向任务栏、拖动排序、23 款彩色图标和自定义图片。灵感来自 [SystemTrayMenu](https://github.com/Hofknecht/SystemTrayMenu)。
+把常用文件夹固定到 Windows 11 任务栏，悬停或单击图标就能打开多级菜单。支持竖向/横向任务栏、拖动排序、23 款彩色图标、自定义图片、类 macOS 图标波浪放大动画和 Win11 原生 Acrylic 真毛玻璃背景。灵感来自 [SystemTrayMenu](https://github.com/Hofknecht/SystemTrayMenu)。
 
-[下载 Windows x64 免安装版](https://github.com/cyx1874cyx/TrayDock/releases/latest) · [反馈问题](https://github.com/cyx1874cyx/TrayDock/issues)
+[下载 Windows x64 单文件版 (v2.0)](https://github.com/cyx1874cyx/TrayDock/releases/latest) · [反馈问题](https://github.com/cyx1874cyx/TrayDock/issues)
 
 ![文件夹管理示例](docs/settings.png)
 
+## v2.0 原生性能架构
+
+v2.0 将常驻的任务栏收纳条（Dock）、悬浮二级菜单（Flyout）与 Windows Shell 底座全面重构为 **纯 Rust + Win32 + Direct2D/DirectWrite 原生单进程**，仅在打开“偏好设置”时按需加载 Windows 11 系统自带的 WebView2（关闭即释放）：
+
+| 指标 | v1.0 (Electron + PowerShell) | v2.0 (Rust 原生单文件) |
+|---|---:|---:|
+| 常驻进程数 | 7 个 | **1 个** |
+| 专用内存占用 | ~150 MB | **~9.5 MB** |
+| 空闲 CPU 占用 | ~4.0% 单核 | **0.0%**（纯事件驱动） |
+| 发行包体积 | 284 MB 解压 / 115 MB ZIP | **3.0 MB 单文件 exe** |
+
 ## 开始使用
 
-1. 下载 ZIP 并完整解压到固定位置，双击 TrayDock.exe。无需另装 Node.js。
+1. 下载 `TrayDock.exe` 到固定位置并双击运行（无需安装 Node.js 或解压大体积依赖）。
 2. 点击收纳条的加号固定文件夹，或在设置中选择根目录，自动显示其一级子文件夹。
-3. 在设置里拖动文件夹调整顺序，点击图标更换样式。二级菜单数量选“自动”时，空间足够就会全部展开。
+3. 在设置里拖动文件夹调整顺序、点击图标更换样式，并可按需开启 **Win11 原生 Acrylic 真毛玻璃**、**类 macOS 工具栏波浪放大**、调整**图标间距**与**满宽点击热区**。
 
 ![内置图标](docs/icons.png)
 
 ## 兼容性与数据
 
-面向 Windows 11 x64。应用通过 Windows PowerShell 和 Win32 接口提取图标、管理任务栏窗口并监听鼠标点击以收起菜单。不同系统版本的任务栏行为可能不同，嵌入异常时可在设置中切换为悬浮模式。
+面向 Windows 11 x64（设置页依赖系统内置的 Microsoft Edge WebView2 Runtime）。应用直接调用 Windows Win32/COM/DWM 接口提取图标、管理任务栏窗口与监听鼠标点击。不同系统版本的任务栏行为可能不同，嵌入异常时可在设置中切换为悬浮模式。
 
-发行包未做发行者代码签名。可用 PowerShell 的 Get-FileHash 命令与发布页提供的 SHA-256 文件对照。配置保存在用户目录下的 %APPDATA%\traydock-menu\traydock-config.json。删除应用前请先关闭开机自启并从托盘退出。
+发行程序未做发行者代码签名。可用 PowerShell 的 `Get-FileHash` 命令与发布页提供的 SHA-256 文件对照。配置与 v1.0 完全兼容，保存在 `%APPDATA%\traydock-menu\traydock-config.json`。删除应用前请先关闭开机自启并从托盘退出。
 
-## 开发与打包
+## 从源码构建
 
-在 Windows x64 上安装 Node.js 和 npm，克隆仓库后执行
+### 构建 v2.0 Rust 原生单文件版（推荐）
+
+在 Windows x64 上安装 Rust 工具链与 Visual Studio Build Tools 后执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-rust.ps1
+```
+
+产物将输出至 `dist/rust-native/TrayDock.exe` 及其 `.sha256` 校验文件。
+
+### 运行旧版 Electron 原型（保留在 `src/`）
 
 ```powershell
 npm ci
 npm start
 ```
-
-退出应用后运行 `npm run dist`，在 dist 目录获取 ZIP 和校验文件。重新打包前请先移走同名 ZIP。Electron 和 Chromium 的许可声明随包附带。

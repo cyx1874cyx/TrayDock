@@ -124,6 +124,39 @@
 
             <div class="md-list-row">
               <div class="md-row-text">
+                <div class="md-row-title">工具栏图标间距</div>
+                <div class="md-row-desc">调整相邻图标之间的留白距离，让点选更从容</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip"><span id="dock-gap-val">3</span> px</span>
+                <input type="range" id="rng-dock-gap" min="0" max="16" step="1" value="3" class="md-slider" />
+              </div>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">类 macOS 图标波浪放大动画</div>
+                <div class="md-row-desc">鼠标滑过任务栏图标时，邻近图标同步产生柔和的波浪放大效果</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-dock-wave" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">扩大图标可选择区域</div>
+                <div class="md-row-desc">点击与悬停热区铺满任务栏宽度并无缝覆盖图标间隙，消除边缘死区</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-dock-hit-expand" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
                 <div class="md-row-title">停靠边缘</div>
                 <div class="md-row-desc" id="detected-edge-hint">当前自动检测任务栏位置：屏幕左侧</div>
               </div>
@@ -259,6 +292,17 @@
 
           <div class="md-section-label">视觉质感</div>
           <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">Win11 原生 Acrylic 真毛玻璃</div>
+                <div class="md-row-desc">调用 Windows 11 DWM 实时高斯模糊，透过二级菜单柔和映出背后的桌面与窗口</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-native-acrylic" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
             <div class="md-list-row">
               <div class="md-row-text">
                 <div class="md-row-title">毛玻璃不透明度</div>

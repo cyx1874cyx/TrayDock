@@ -178,6 +178,17 @@ function renderSettings(s) {
   document.getElementById('chk-embed-taskbar').checked = config.embedInTaskbar !== false;
   document.getElementById('sel-max-icons').value = String(config.maxVisibleIcons ?? 0);
   document.getElementById('sel-dock-icon-size').value = config.dockIconSize || 'normal';
+  const dockGap = config.dockIconGap ?? 3;
+  const rngDockGap = document.getElementById('rng-dock-gap');
+  if (rngDockGap) {
+    rngDockGap.value = String(dockGap);
+    const gapVal = document.getElementById('dock-gap-val');
+    if (gapVal) gapVal.textContent = String(dockGap);
+  }
+  const chkDockWave = document.getElementById('chk-dock-wave');
+  if (chkDockWave) chkDockWave.checked = config.dockWaveAnimation !== false;
+  const chkDockHit = document.getElementById('chk-dock-hit-expand');
+  if (chkDockHit) chkDockHit.checked = config.dockExpandHitArea !== false;
   document.getElementById('detected-edge-hint').textContent =
     `当前自动检测任务栏位置：${EDGE_LABELS[detectedTaskbarEdge] || '屏幕左侧'}`;
   document.getElementById('sel-dock-edge').value = config.dockEdge || 'auto';
@@ -195,6 +206,8 @@ function renderSettings(s) {
   document.getElementById('flyout-ox-val').textContent = String(config.flyoutOffsetX ?? 0);
 
   // Appearance tab
+  const chkAcrylic = document.getElementById('chk-native-acrylic');
+  if (chkAcrylic) chkAcrylic.checked = !!config.nativeAcrylic;
   const opPct = Math.round((config.opacity ?? 0.86) * 100);
   document.getElementById('rng-opacity').value = opPct;
   document.getElementById('opacity-val').textContent = `${opPct}%`;
@@ -239,6 +252,30 @@ document.getElementById('sel-max-icons').addEventListener('change', (e) => {
 document.getElementById('sel-dock-icon-size').addEventListener('change', (e) => {
   window.trayDock.updateConfig({ dockIconSize: e.target.value });
 });
+
+const rngDockGapEl = document.getElementById('rng-dock-gap');
+if (rngDockGapEl) {
+  rngDockGapEl.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    const gapVal = document.getElementById('dock-gap-val');
+    if (gapVal) gapVal.textContent = String(val);
+    window.trayDock.updateConfig({ dockIconGap: val });
+  });
+}
+
+const chkDockWaveEl = document.getElementById('chk-dock-wave');
+if (chkDockWaveEl) {
+  chkDockWaveEl.addEventListener('change', (e) => {
+    window.trayDock.updateConfig({ dockWaveAnimation: e.target.checked });
+  });
+}
+
+const chkDockHitEl = document.getElementById('chk-dock-hit-expand');
+if (chkDockHitEl) {
+  chkDockHitEl.addEventListener('change', (e) => {
+    window.trayDock.updateConfig({ dockExpandHitArea: e.target.checked });
+  });
+}
 
 // Icon Modal actions
 document.getElementById('btn-close-modal').addEventListener('click', () => {
@@ -340,6 +377,13 @@ document.getElementById('btn-reset-flyout-pos').addEventListener('click', () => 
   document.getElementById('flyout-ox-val').textContent = '0';
   window.trayDock.updateConfig({ flyoutOffsetX: 0, flyoutOffsetY: 0, flyoutPosition: 'center' });
 });
+
+const chkAcrylicEl = document.getElementById('chk-native-acrylic');
+if (chkAcrylicEl) {
+  chkAcrylicEl.addEventListener('change', (e) => {
+    window.trayDock.updateConfig({ nativeAcrylic: e.target.checked });
+  });
+}
 
 document.getElementById('rng-opacity').addEventListener('input', (e) => {
   const val = Number(e.target.value);
