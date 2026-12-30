@@ -17,18 +17,18 @@ use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetCursorPos, GetWindowLongPtrW, LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_TOPALIGN, WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    TPM_TOPALIGN, WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const CMD_ITEM_OPEN: u32 = 4201;
@@ -48,6 +48,27 @@ pub enum FlyoutEvent {
     OpenFolder { path: String },
     ContextAction { cmd: u32, path: String, is_dir: bool },
     DropFilesOnColumn { target_folder: String, paths: Vec<String> },
+    ReorderItems { folder_path: String, ordered_raw_names: Vec<String> },
+    StartExternalDrag { path: String },
+}
+
+#[derive(Clone, Copy)]
+struct ItemPress {
+    col_idx: usize,
+    entry_idx: usize,
+    start_x: f32,
+    start_y: f32,
+    grab_offset_y: f32,
+    since: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct DragReorder {
+    col_idx: usize,
+    src_idx: usize,
+    target_idx: usize,
+    cur_y: f32,
+    grab_offset_y: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -280,6 +301,10 @@ pub struct FlyoutWindow {
     // Pending sub-column hover trigger
     sub_hover_pending: Option<(usize, Option<usize>, Instant)>, // (col_idx, Some(entry_idx) or None to close)
 
+    // Long-press drag reorder state
+    item_press: Option<ItemPress>,
+    drag_reorder: Option<DragReorder>,
+
     // Smooth animation state
     current_top_y: f32,
     target_top_y: f32,
@@ -350,6 +375,8 @@ impl FlyoutWindow {
             mouse_inside: false,
             mouse_pos: None,
             sub_hover_pending: None,
+            item_press: None,
+            drag_reorder: None,
             current_top_y: 100.0,
             target_top_y: 100.0,
             alpha: 0.0,
@@ -368,9 +395,16 @@ impl FlyoutWindow {
         Ok(flyout)
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.drag_reorder.is_some()
+    }
+
     pub fn is_animating(&self) -> bool {
         if !self.visible && !self.hiding {
             return false;
+        }
+        if self.item_press.is_some() || self.drag_reorder.is_some() {
+            return true;
         }
         if (self.alpha - self.target_alpha).abs() > 0.015 {
             return true;
@@ -471,6 +505,7 @@ impl FlyoutWindow {
         if !self.visible && !self.hiding {
             return;
         }
+        self.cancel_drag_reorder();
         self.hide_all_acrylic();
         self.pinned = false;
         self.active_root_path = None;
@@ -484,6 +519,7 @@ impl FlyoutWindow {
     }
 
     pub fn hide_immediately(&mut self) {
+        self.cancel_drag_reorder();
         self.hide_all_acrylic();
         self.visible = false;
         self.hiding = false;
@@ -499,6 +535,43 @@ impl FlyoutWindow {
         }
     }
 
+    fn cancel_drag_reorder(&mut self) {
+        self.item_press = None;
+        if self.drag_reorder.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    fn begin_drag_from_press(&mut self, press: ItemPress, cur_y: f32) {
+        self.item_press = None;
+        self.sub_hover_pending = None;
+        let target_idx = self.compute_drop_slot(press.col_idx, cur_y);
+        self.drag_reorder = Some(DragReorder {
+            col_idx: press.col_idx,
+            src_idx: press.entry_idx,
+            target_idx,
+            cur_y,
+            grab_offset_y: press.grab_offset_y,
+        });
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+    }
+
+    fn compute_drop_slot(&self, col_idx: usize, cur_y: f32) -> usize {
+        let Some(col) = self.columns.get(col_idx) else {
+            return 0;
+        };
+        for (i, r) in col.item_rects.iter().enumerate() {
+            if cur_y < r.y + r.h * 0.5 {
+                return i;
+            }
+        }
+        col.item_rects.len()
+    }
+
     pub fn tick_animation(
         &mut self,
         ctx: &RenderContext,
@@ -508,6 +581,33 @@ impl FlyoutWindow {
         let now = Instant::now();
         let dt = now.duration_since(self.last_anim_tick).as_secs_f32().clamp(0.001, 0.05);
         self.last_anim_tick = now;
+
+        // Upgrade sustained long-press (>= 220ms) into drag-reorder mode automatically
+        if let Some(press) = self.item_press {
+            if press.since.elapsed().as_millis() >= 220 {
+                let cy = self.mouse_pos.map(|(_, y)| y).unwrap_or(press.start_y);
+                self.begin_drag_from_press(press, cy);
+            }
+        }
+
+        // Auto-scroll when dragging near top or bottom edge of the column viewport
+        if let Some(mut dr) = self.drag_reorder {
+            if let Some(col) = self.columns.get_mut(dr.col_idx) {
+                let edge_zone = 30.0 * self.scale;
+                let lr = col.list_rect;
+                if col.max_scroll > 0.0 {
+                    if dr.cur_y < lr.y + edge_zone {
+                        let speed = 260.0 * self.scale * dt;
+                        col.scroll_y = (col.scroll_y - speed).max(0.0);
+                    } else if dr.cur_y > lr.y + lr.h - edge_zone {
+                        let speed = 260.0 * self.scale * dt;
+                        col.scroll_y = (col.scroll_y + speed).min(col.max_scroll);
+                    }
+                }
+            }
+            dr.target_idx = self.compute_drop_slot(dr.col_idx, dr.cur_y);
+            self.drag_reorder = Some(dr);
+        }
 
         // Check pending sub-column hover trigger
         if let Some((col_idx, item_opt, since)) = self.sub_hover_pending {
@@ -598,6 +698,13 @@ impl FlyoutWindow {
 
     pub fn refresh_column(&mut self, col_idx: usize, ctx: &RenderContext, config: &AppConfig) {
         if let Some(col) = self.columns.get_mut(col_idx) {
+            col.entries = list_folder_entries(&col.folder_path, config);
+        }
+        self.recompute_layout(ctx, config, false);
+    }
+
+    pub fn refresh_all_columns(&mut self, ctx: &RenderContext, config: &AppConfig) {
+        for col in &mut self.columns {
             col.entries = list_folder_entries(&col.folder_path, config);
         }
         self.recompute_layout(ctx, config, false);
@@ -1123,17 +1230,41 @@ impl FlyoutWindow {
                     if tile_rect.y + tile_rect.h >= list_rect.y && tile_rect.y <= list_rect.y + list_rect.h {
                         let is_hover = self.hover_hit == FlyoutHit::Item(ci, fi);
                         let is_sub_open = self.columns[ci].open_sub_path.as_deref() == Some(entry.path.as_str());
+                        let is_drag_src = self
+                            .drag_reorder
+                            .map(|dr| dr.col_idx == ci && dr.src_idx == ei)
+                            .unwrap_or(false);
 
-                        if is_sub_open {
+                        if is_drag_src {
+                            self.surface.fill_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::rgba(255, 255, 255, 0.04),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::from_hex(&config.accent_color, 0.35),
+                                1.0,
+                            );
+                        } else if is_sub_open {
                             self.surface.fill_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, accent_soft);
                             self.surface.stroke_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, accent_border, 1.0);
-                        } else if is_hover {
+                        } else if is_hover && self.drag_reorder.is_none() {
                             self.surface.fill_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, Color::rgba(255, 255, 255, 0.085));
                             self.surface.stroke_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, Color::rgba(255, 255, 255, 0.09), 1.0);
                         }
 
-                        // macOS Dock magnification wave
-                        let (scale_mul, pop_x) = if let Some(my) = wave_mouse_y {
+                        // macOS Dock magnification wave (disabled during drag reorder for clean alignment)
+                        let (scale_mul, pop_x) = if self.drag_reorder.is_some() {
+                            (1.0, 0.0)
+                        } else if let Some(my) = wave_mouse_y {
                             let center_y = tile_rect.y + tile_rect.h * 0.5;
                             let dist = (my - center_y).abs();
                             if dist < wave_radius {
@@ -1146,6 +1277,7 @@ impl FlyoutWindow {
                             (1.0, 0.0)
                         };
 
+                        let item_opacity = if is_drag_src { 0.25 } else { 1.0 };
                         let dw = icon_px * scale_mul;
                         let dh = icon_px * scale_mul;
                         let ix = tile_rect.x + (tile_rect.w - dw) * 0.5 + pop_x;
@@ -1153,15 +1285,15 @@ impl FlyoutWindow {
                         let icon_y = icon_base_y + (icon_px - dh) * 0.5;
 
                         let img = icons.get_or_request_shell_icon(&entry.path, entry.mtime_ms, entry.is_dir);
-                        self.surface.draw_bgra(&img, ix, icon_y, dw, dh, 1.0);
+                        self.surface.draw_bgra(&img, ix, icon_y, dw, dh, item_opacity);
 
                         if entry.is_dir {
                             let bsz = 15.0 * s;
                             let bx = ix + dw - bsz + 2.0 * s;
                             let by = icon_y + dh - bsz + 2.0 * s;
-                            self.surface.fill_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(20, 22, 30, 0.94));
-                            self.surface.stroke_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(255, 255, 255, 0.2), 1.0);
-                            self.surface.draw_fluent_icon(ctx, "\u{E76C}", bx, by, bsz, bsz, 8.0 * s, accent);
+                            self.surface.fill_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(20, 22, 30, 0.94 * item_opacity));
+                            self.surface.stroke_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(255, 255, 255, 0.2 * item_opacity), 1.0);
+                            self.surface.draw_fluent_icon(ctx, "\u{E76C}", bx, by, bsz, bsz, 8.0 * s, Color::from_hex(&config.accent_color, item_opacity));
                         }
 
                         self.surface.draw_text(
@@ -1172,7 +1304,7 @@ impl FlyoutWindow {
                             tile_rect.w - 4.0 * s,
                             th + 2.0 * s,
                             font_px,
-                            Color::rgba(244, 244, 246, 0.95),
+                            Color::rgba(244, 244, 246, 0.95 * item_opacity),
                             false,
                             true,
                             false,
@@ -1181,6 +1313,83 @@ impl FlyoutWindow {
                     }
 
                     iy += item_h + row_gap;
+                }
+
+                // Draw insertion indicator line & floating dragged tile preview
+                if let Some(dr) = self.drag_reorder {
+                    if dr.col_idx == ci && !self.columns[ci].item_rects.is_empty() {
+                        let rects = &self.columns[ci].item_rects;
+                        let line_y = if dr.target_idx == 0 {
+                            rects[0].y - row_gap * 0.5
+                        } else if dr.target_idx >= rects.len() {
+                            let last = rects[rects.len() - 1];
+                            last.y + last.h + row_gap * 0.5
+                        } else {
+                            rects[dr.target_idx].y - row_gap * 0.5
+                        };
+                        let lx1 = cx + 10.0 * s;
+                        let lx2 = cx + cw - 10.0 * s;
+                        self.surface.draw_line(lx1, line_y, lx2, line_y, accent, 2.5 * s);
+                        let dot_r = 3.5 * s;
+                        self.surface.fill_rounded_rect(lx1 - dot_r, line_y - dot_r, dot_r * 2.0, dot_r * 2.0, dot_r, accent);
+                        self.surface.fill_rounded_rect(lx2 - dot_r, line_y - dot_r, dot_r * 2.0, dot_r * 2.0, dot_r, accent);
+
+                        if let Some(entry) = self.columns[ci].entries.get(dr.src_idx).cloned() {
+                            let th = ctx.measure_text_height(&entry.name, cw - 16.0 * s, font_px, 2);
+                            let card_h = (tile_pad_top + icon_px + tile_gap + th + tile_pad_bot).ceil();
+                            let card_w = cw - 10.0 * s;
+                            let card_x = cx + 5.0 * s;
+                            let card_y = (dr.cur_y - dr.grab_offset_y)
+                                .clamp(list_rect.y + 2.0 * s, (list_rect.y + list_rect.h - card_h - 2.0 * s).max(list_rect.y + 2.0 * s));
+
+                            self.surface.fill_rounded_rect(
+                                card_x - 2.0 * s,
+                                card_y + 3.0 * s,
+                                card_w + 4.0 * s,
+                                card_h + 2.0 * s,
+                                14.0 * s,
+                                Color::rgba(0, 0, 0, 0.36),
+                            );
+                            self.surface.fill_rounded_rect(
+                                card_x,
+                                card_y,
+                                card_w,
+                                card_h,
+                                12.0 * s,
+                                Color::rgba(32, 36, 46, 0.94),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                card_x,
+                                card_y,
+                                card_w,
+                                card_h,
+                                12.0 * s,
+                                accent,
+                                1.4 * s,
+                            );
+                            let dw = icon_px * 1.06;
+                            let dh = icon_px * 1.06;
+                            let ix = card_x + (card_w - dw) * 0.5;
+                            let icon_base_y = card_y + tile_pad_top;
+                            let icon_y = icon_base_y + (icon_px - dh) * 0.5;
+                            let img = icons.get_or_request_shell_icon(&entry.path, entry.mtime_ms, entry.is_dir);
+                            self.surface.draw_bgra(&img, ix, icon_y, dw, dh, 1.0);
+                            self.surface.draw_text(
+                                ctx,
+                                &entry.name,
+                                card_x + 2.0 * s,
+                                icon_base_y + icon_px + tile_gap,
+                                card_w - 4.0 * s,
+                                th + 2.0 * s,
+                                font_px,
+                                Color::rgba(255, 255, 255, 1.0),
+                                false,
+                                true,
+                                false,
+                                true,
+                            );
+                        }
+                    }
                 }
             }
             self.surface.pop_clip();
@@ -1278,9 +1487,13 @@ impl FlyoutWindow {
     pub fn needs_redraw_after_input(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<(LRESULT, bool)> {
         match msg {
             WM_SETCURSOR => {
-                let idc = match self.hover_hit {
-                    FlyoutHit::None => IDC_ARROW,
-                    _ => IDC_HAND,
+                let idc = if self.drag_reorder.is_some() {
+                    IDC_SIZEALL
+                } else {
+                    match self.hover_hit {
+                        FlyoutHit::None => IDC_ARROW,
+                        _ => IDC_HAND,
+                    }
                 };
                 unsafe {
                     if let Ok(cur) = LoadCursorW(None, idc) {
@@ -1288,6 +1501,34 @@ impl FlyoutWindow {
                     }
                 }
                 return Some((LRESULT(1), false));
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                self.pending_events.push(FlyoutEvent::Activity);
+                if let FlyoutHit::Item(ci, fi) = self.hit_test(x, y) {
+                    if let Some(col) = self.columns.get(ci) {
+                        // Enable drag-reorder when column is not actively filtered by search
+                        if col.search_query.trim().is_empty() && fi < col.entries.len() {
+                            let grab_offset_y = col
+                                .item_rects
+                                .get(fi)
+                                .map(|r| (y - r.y).clamp(4.0, r.h - 4.0))
+                                .unwrap_or(20.0);
+                            self.item_press = Some(ItemPress {
+                                col_idx: ci,
+                                entry_idx: fi,
+                                start_x: x,
+                                start_y: y,
+                                grab_offset_y,
+                                since: Instant::now(),
+                            });
+                            self.last_anim_tick = Instant::now();
+                            return Some((LRESULT(0), true));
+                        }
+                    }
+                }
+                return Some((LRESULT(0), false));
             }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
@@ -1309,6 +1550,48 @@ impl FlyoutWindow {
                 }
                 self.pending_events.push(FlyoutEvent::Activity);
 
+                if let Some(mut dr) = self.drag_reorder {
+                    // Pulling horizontally outside the column capsule hands off seamlessly to native Windows OLE drag-drop!
+                    if let Some(col) = self.columns.get(dr.col_idx) {
+                        let margin = 14.0 * self.scale;
+                        if x < col.col_rect.x - margin || x > col.col_rect.x + col.col_rect.w + margin {
+                            if let Some(entry) = col.entries.get(dr.src_idx) {
+                                let path = entry.path.clone();
+                                self.cancel_drag_reorder();
+                                self.pending_events.push(FlyoutEvent::StartExternalDrag { path });
+                                return Some((LRESULT(0), true));
+                            }
+                        }
+                    }
+                    dr.cur_y = y;
+                    dr.target_idx = self.compute_drop_slot(dr.col_idx, y);
+                    self.drag_reorder = Some(dr);
+                    return Some((LRESULT(0), true));
+                }
+
+                if let Some(press) = self.item_press {
+                    let dx = (x - press.start_x).abs();
+                    let dy = (y - press.start_y).abs();
+                    // Quick horizontal pull-out immediately initiates native file drag-out
+                    if dx >= 18.0 * self.scale && dx > dy * 1.35 {
+                        if let Some(entry) = self
+                            .columns
+                            .get(press.col_idx)
+                            .and_then(|c| c.entries.get(press.entry_idx))
+                        {
+                            let path = entry.path.clone();
+                            self.item_press = None;
+                            self.pending_events.push(FlyoutEvent::StartExternalDrag { path });
+                            return Some((LRESULT(0), true));
+                        }
+                    }
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist >= 7.0 * self.scale && press.since.elapsed().as_millis() >= 110 {
+                        self.begin_drag_from_press(press, y);
+                        return Some((LRESULT(0), true));
+                    }
+                }
+
                 let hit = self.hit_test(x, y);
                 if hit != self.hover_hit {
                     self.hover_hit = hit;
@@ -1328,6 +1611,10 @@ impl FlyoutWindow {
                 return Some((LRESULT(0), true));
             }
             WM_MOUSELEAVE => {
+                if self.drag_reorder.is_some() {
+                    return Some((LRESULT(0), false));
+                }
+                self.item_press = None;
                 self.mouse_inside = false;
                 self.mouse_pos = None;
                 self.hover_hit = FlyoutHit::None;
@@ -1339,6 +1626,36 @@ impl FlyoutWindow {
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 self.pending_events.push(FlyoutEvent::Activity);
+
+                if let Some(dr) = self.drag_reorder.take() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if let Some(col) = self.columns.get_mut(dr.col_idx) {
+                        if dr.src_idx < col.entries.len() {
+                            let mut dst = dr.target_idx.min(col.entries.len());
+                            if dst != dr.src_idx && dst != dr.src_idx + 1 {
+                                let moved = col.entries.remove(dr.src_idx);
+                                if dst > dr.src_idx {
+                                    dst -= 1;
+                                }
+                                col.entries.insert(dst, moved);
+                                let ordered_raw_names = col
+                                    .entries
+                                    .iter()
+                                    .map(|e| e.raw_name.clone())
+                                    .collect();
+                                self.pending_events.push(FlyoutEvent::ReorderItems {
+                                    folder_path: col.folder_path.clone(),
+                                    ordered_raw_names,
+                                });
+                            }
+                        }
+                    }
+                    return Some((LRESULT(0), true));
+                }
+
+                self.item_press = None;
                 let hit = self.hit_test(x, y);
                 match hit {
                     FlyoutHit::BtnPin => self.pending_events.push(FlyoutEvent::TogglePinned),
@@ -1410,6 +1727,10 @@ impl FlyoutWindow {
                 let vk = wparam.0 as u16;
                 self.pending_events.push(FlyoutEvent::Activity);
                 if vk == VK_ESCAPE.0 {
+                    if self.drag_reorder.is_some() || self.item_press.is_some() {
+                        self.cancel_drag_reorder();
+                        return Some((LRESULT(0), true));
+                    }
                     self.pending_events.push(FlyoutEvent::CloseRequested);
                     return Some((LRESULT(0), false));
                 }

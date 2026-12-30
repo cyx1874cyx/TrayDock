@@ -2,7 +2,7 @@
 
 把常用文件夹固定到 Windows 11 任务栏，悬停或单击图标就能打开多级菜单。支持竖向/横向任务栏、拖动排序、23 款彩色图标、自定义图片、类 macOS 图标波浪放大动画和 Win11 原生 Acrylic 真毛玻璃背景。灵感来自 [SystemTrayMenu](https://github.com/Hofknecht/SystemTrayMenu)。
 
-[下载 Windows x64 单文件版 (v2.0)](https://github.com/cyx1874cyx/TrayDock/releases/latest) · [反馈问题](https://github.com/cyx1874cyx/TrayDock/issues)
+[下载 Windows x64 单文件版 (v2.1)](https://github.com/cyx1874cyx/TrayDock/releases/latest) · [反馈问题](https://github.com/cyx1874cyx/TrayDock/issues)
 
 ![文件夹管理示例](docs/settings.png)
 
@@ -21,7 +21,11 @@ v2.0 将常驻的任务栏收纳条（Dock）、悬浮二级菜单（Flyout）�
 
 1. 下载 `TrayDock.exe` 到固定位置并双击运行（无需安装 Node.js 或解压大体积依赖）。
 2. 点击收纳条的加号固定文件夹，或在设置中选择根目录，自动显示其一级子文件夹。
-3. 在设置里拖动文件夹调整顺序、点击图标更换样式，并可按需开启 **Win11 原生 Acrylic 真毛玻璃**、**类 macOS 工具栏波浪放大**、调整**图标间距**与**满宽点击热区**。
+3. 支持双向文件拖拽整理：
+   - **拖入归档**：把桌面或资源管理器中的文件拖到任务栏对应文件夹图标上松手，直接移动到该文件夹（支持 `Ctrl+Z` 撤销）。
+   - **长按排序**：展开二级菜单后长按图标上下拖动即可自定义目录内排列顺序并自动保存。
+   - **拖出移动**：将二级菜单内的图标横向拖出胶囊外，可直接拖放到桌面、资源管理器窗口或任务栏其他分类图标。
+4. 在设置里拖动文件夹调整顺序、点击图标更换样式，并可按需开启 **Win11 原生 Acrylic 真毛玻璃**、**类 macOS 工具栏波浪放大**、调整**图标间距**与**满宽点击热区**。
 
 ![内置图标](docs/icons.png)
 

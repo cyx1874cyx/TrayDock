@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::drop_target::{effect_link, effect_move, register_drop_target, revoke_drop_target, DropTargetCallback};
 use crate::fs_service::{wide_null, DockFolder};
 use crate::icon_service::IconService;
 use crate::render::{Color, LayeredSurface, RenderContext};
@@ -15,7 +16,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetCursorPos,
     GetWindowLongPtrW, LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow,
@@ -86,6 +87,7 @@ pub struct DockWindow {
     active_folder: Option<String>,
     hover_target: HitTarget,
     pressed_target: HitTarget,
+    drop_hover_index: Option<usize>,
     mouse_inside: bool,
     mouse_pos: Option<(f32, f32)>,
     scroll_offset: f32,
@@ -153,9 +155,6 @@ impl DockWindow {
         };
 
         harden_overlay_window(hwnd, true);
-        unsafe {
-            DragAcceptFiles(hwnd, true);
-        }
 
         let scale = get_dpi_scale(hwnd);
         let mut dock = Box::new(Self {
@@ -170,6 +169,7 @@ impl DockWindow {
             active_folder: None,
             hover_target: HitTarget::None,
             pressed_target: HitTarget::None,
+            drop_hover_index: None,
             mouse_inside: false,
             mouse_pos: None,
             scroll_offset: 0.0,
@@ -198,6 +198,7 @@ impl DockWindow {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         }
 
+        register_drop_target(hwnd, Box::new(DockDropCb { hwnd }));
         dock.sync_parent(config);
         Ok(dock)
     }
@@ -647,9 +648,28 @@ impl DockWindow {
                     continue;
                 }
                 let is_hover = self.hover_target == HitTarget::Folder(i);
+                let is_drop_target = self.drop_hover_index == Some(i);
                 let is_active = self.active_folder.as_deref() == Some(folder.path.as_str());
 
-                if is_active {
+                if is_drop_target {
+                    self.surface.fill_rounded_rect(
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        7.0 * s,
+                        Color::from_hex(&config.accent_color, 0.30),
+                    );
+                    self.surface.stroke_rounded_rect(
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        7.0 * s,
+                        accent,
+                        1.5 * s,
+                    );
+                } else if is_active {
                     self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.13));
                     self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 7.0 * s, Color::rgba(255, 255, 255, 0.10), 1.0);
                     // Active accent pill indicator
@@ -1054,6 +1074,123 @@ impl DockWindow {
             _ => {}
         }
         None
+    }
+
+    fn on_ole_drag_over(&mut self, cx: i32, cy: i32) -> windows::Win32::System::Ole::DROPEFFECT {
+        let hit = self.hit_test(cx as f32, cy as f32);
+        let next_idx = match hit {
+            HitTarget::Folder(idx) => Some(idx),
+            _ => None,
+        };
+        if next_idx != self.drop_hover_index {
+            self.drop_hover_index = next_idx;
+            self.mouse_pos = Some((cx as f32, cy as f32));
+            self.recompute_target_scales();
+            self.last_anim_tick = Instant::now();
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    crate::main_msg_hwnd(),
+                    crate::WM_DOCK_DIRTY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+        if next_idx.is_some() {
+            effect_move()
+        } else {
+            effect_link()
+        }
+    }
+
+    fn on_ole_drag_leave(&mut self) {
+        if self.drop_hover_index.is_some() {
+            self.drop_hover_index = None;
+            self.mouse_pos = None;
+            self.recompute_target_scales();
+            self.last_anim_tick = Instant::now();
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    crate::main_msg_hwnd(),
+                    crate::WM_DOCK_DIRTY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    fn on_ole_drop(&mut self, cx: i32, cy: i32, paths: Vec<String>) {
+        self.drop_hover_index = None;
+        if paths.is_empty() {
+            return;
+        }
+        if let HitTarget::Folder(idx) = self.hit_test(cx as f32, cy as f32) {
+            if let Some(f) = self.folders.get(idx) {
+                self.pending_events.push(DockEvent::DropFilesOnFolder {
+                    target_folder: f.path.clone(),
+                    paths,
+                });
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        crate::main_msg_hwnd(),
+                        crate::WM_DOCK_DIRTY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                return;
+            }
+        }
+        self.pending_events.push(DockEvent::DropPinFolders { paths });
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                crate::main_msg_hwnd(),
+                crate::WM_DOCK_DIRTY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+impl Drop for DockWindow {
+    fn drop(&mut self) {
+        revoke_drop_target(self.hwnd);
+    }
+}
+
+struct DockDropCb {
+    hwnd: HWND,
+}
+
+impl DropTargetCallback for DockDropCb {
+    fn on_drag_over(&self, client_x: i32, client_y: i32) -> windows::Win32::System::Ole::DROPEFFECT {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut DockWindow;
+            if !ptr.is_null() {
+                return (*ptr).on_ole_drag_over(client_x, client_y);
+            }
+        }
+        effect_move()
+    }
+
+    fn on_drag_leave(&self) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut DockWindow;
+            if !ptr.is_null() {
+                (*ptr).on_ole_drag_leave();
+            }
+        }
+    }
+
+    fn on_drop(&self, client_x: i32, client_y: i32, paths: Vec<String>) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut DockWindow;
+            if !ptr.is_null() {
+                (*ptr).on_ole_drop(client_x, client_y, paths);
+            }
+        }
     }
 }
 

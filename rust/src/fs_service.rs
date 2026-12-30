@@ -18,7 +18,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHFileOperationW, ShellLink, FOF_ALLOWUNDO, FO_MOVE, SHFILEOPSTRUCTW,
+};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const IGNORED_NAMES: &[&str] = &[
@@ -301,7 +303,100 @@ pub fn list_folder_entries(folder_path: &str, config: &AppConfig) -> Vec<FolderE
         _ => natural_cmp(&a.name, &b.name),
     });
 
+    let norm_folder = normalize_path(folder_path);
+    if let Some(order) = config.flyout_item_order.get(&norm_folder) {
+        if !order.is_empty() {
+            let mut order_map = HashMap::with_capacity(order.len());
+            for (i, name) in order.iter().enumerate() {
+                order_map.insert(name.to_lowercase(), i);
+            }
+            items.sort_by_key(|it| {
+                order_map
+                    .get(&it.raw_name.to_lowercase())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
+    }
+
     items
+}
+
+pub fn move_files_to_folder_async(
+    target_folder: String,
+    source_paths: Vec<String>,
+    notify_hwnd: HWND,
+    msg_id: u32,
+) {
+    if target_folder.is_empty() || !Path::new(&target_folder).is_dir() || source_paths.is_empty() {
+        return;
+    }
+    let target_norm = normalize_path(&target_folder);
+    let target_prefix = format!("{target_norm}\\");
+
+    let valid_sources: Vec<String> = source_paths
+        .into_iter()
+        .filter(|src| {
+            if src.is_empty() || !Path::new(src).exists() {
+                return false;
+            }
+            let src_norm = normalize_path(src);
+            // Never move a folder into itself or into one of its own descendants
+            if src_norm == target_norm || target_prefix.starts_with(&format!("{src_norm}\\")) {
+                return false;
+            }
+            // Skip files already inside target_folder
+            if let Some(parent) = Path::new(src).parent() {
+                if normalize_path(&parent.to_string_lossy()) == target_norm {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    if valid_sources.is_empty() {
+        return;
+    }
+
+    let hwnd_raw = notify_hwnd.0 as usize;
+    let _ = std::thread::Builder::new()
+        .name("file-mover".to_string())
+        .spawn(move || {
+            // SHFileOperationW requires double-null-terminated UTF-16 lists
+            let mut from_w: Vec<u16> = Vec::new();
+            for s in &valid_sources {
+                from_w.extend(s.encode_utf16());
+                from_w.push(0);
+            }
+            from_w.push(0);
+
+            let mut to_w: Vec<u16> = target_folder.encode_utf16().collect();
+            to_w.push(0);
+            to_w.push(0);
+
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let mut op = SHFILEOPSTRUCTW {
+                    hwnd: HWND::default(),
+                    wFunc: FO_MOVE,
+                    pFrom: PCWSTR(from_w.as_ptr()),
+                    pTo: PCWSTR(to_w.as_ptr()),
+                    fFlags: FOF_ALLOWUNDO.0 as u16,
+                    ..Default::default()
+                };
+                let res = SHFileOperationW(&mut op);
+                CoUninitialize();
+                if res == 0 && !op.fAnyOperationsAborted.as_bool() && hwnd_raw != 0 {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        msg_id,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
 }
 
 pub fn create_shortcuts_in_folder(target_folder: &str, source_paths: &[String]) -> bool {

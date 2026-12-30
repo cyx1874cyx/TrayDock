@@ -3,6 +3,7 @@
 mod config;
 mod dialogs;
 mod dock_win;
+mod drop_target;
 mod flyout_win;
 mod fs_service;
 mod hooks;
@@ -21,12 +22,13 @@ use crate::dock_win::{
     DockEvent, DockWindow, CMD_DOCK_CHANGE_ICON, CMD_DOCK_COPY_PATH, CMD_DOCK_OPEN_EXPLORER,
     CMD_DOCK_REMOVE, CMD_DOCK_SETTINGS,
 };
+use crate::drop_target::start_shell_file_drag;
 use crate::flyout_win::{
     FlyoutEvent, FlyoutWindow, CMD_ITEM_COPY_PATH, CMD_ITEM_OPEN, CMD_ITEM_PIN_FOLDER,
     CMD_ITEM_RUN_ADMIN, CMD_ITEM_SHOW_EXPLORER,
 };
 use crate::fs_service::{
-    create_shortcuts_in_folder, get_dock_folders, list_folder_entries, normalize_path, wide_null,
+    get_dock_folders, list_folder_entries, move_files_to_folder_async, normalize_path, wide_null,
     DockFolder, RootWatcher,
 };
 use crate::hooks::{
@@ -49,8 +51,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
@@ -69,6 +71,7 @@ pub const WM_SETTINGS_IPC: u32 = WM_APP + 7;
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 8;
 pub const WM_SETTINGS_RESIZED: u32 = WM_APP + 9;
 pub const WM_DOCK_DIRTY: u32 = WM_APP + 10;
+pub const WM_FILES_MOVED: u32 = WM_APP + 11;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_HOVER_OPEN: usize = 2;
@@ -112,6 +115,7 @@ struct AppController {
     folders: Vec<DockFolder>,
     is_mouse_in_dock: bool,
     is_mouse_in_flyout: bool,
+    is_external_dragging: bool,
     was_fullscreen: bool,
     anim_timer_active: bool,
     pending_hover: Option<PendingHover>,
@@ -145,6 +149,7 @@ impl AppController {
             folders,
             is_mouse_in_dock: false,
             is_mouse_in_flyout: false,
+            is_external_dragging: false,
             was_fullscreen: false,
             anim_timer_active: false,
             pending_hover: None,
@@ -485,12 +490,7 @@ impl AppController {
                     target_folder,
                     paths,
                 } => {
-                    if create_shortcuts_in_folder(&target_folder, &paths) && self.flyout.visible {
-                        self.flyout
-                            .refresh_column(0, &self.ctx, &self.config_store.data);
-                        self.flyout
-                            .render_frame(&self.ctx, &mut self.icons, &self.config_store.data);
-                    }
+                    move_files_to_folder_async(target_folder, paths, self.msg_hwnd, WM_FILES_MOVED);
                 }
             }
         }
@@ -556,9 +556,32 @@ impl AppController {
                     target_folder,
                     paths,
                 } => {
-                    if create_shortcuts_in_folder(&target_folder, &paths) {
+                    move_files_to_folder_async(target_folder, paths, self.msg_hwnd, WM_FILES_MOVED);
+                }
+                FlyoutEvent::ReorderItems {
+                    folder_path,
+                    ordered_raw_names,
+                } => {
+                    let norm = normalize_path(&folder_path);
+                    self.config_store
+                        .data
+                        .flyout_item_order
+                        .insert(norm, ordered_raw_names);
+                    self.config_store.save();
+                }
+                FlyoutEvent::StartExternalDrag { path } => {
+                    self.is_external_dragging = true;
+                    self.cancel_close_timer();
+                    let _ = start_shell_file_drag(&path);
+                    self.is_external_dragging = false;
+                    // Drain any dock drop event that happened while dragging onto another Dock icon
+                    self.drain_dock_events();
+                    if self.flyout.visible {
                         self.flyout
-                            .refresh_column(0, &self.ctx, &self.config_store.data);
+                            .refresh_all_columns(&self.ctx, &self.config_store.data);
+                        self.flyout
+                            .render_frame(&self.ctx, &mut self.icons, &self.config_store.data);
+                        self.schedule_hide_flyout(None);
                     }
                 }
             }
@@ -861,8 +884,17 @@ impl AppController {
                 self.ensure_anim_timer();
                 return true;
             }
-            WM_GLOBAL_MOUSEDOWN => {
+            WM_FILES_MOVED => {
                 if self.flyout.visible {
+                    self.flyout
+                        .refresh_all_columns(&self.ctx, &self.config_store.data);
+                    self.flyout
+                        .render_frame(&self.ctx, &mut self.icons, &self.config_store.data);
+                }
+                return true;
+            }
+            WM_GLOBAL_MOUSEDOWN => {
+                if self.flyout.visible && !self.flyout.is_dragging() && !self.is_external_dragging {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     let in_dock = self.dock.screen_bounds.contains(x, y, 4);
@@ -947,7 +979,7 @@ impl AppController {
                         unsafe {
                             let _ = KillTimer(self.msg_hwnd, TIMER_HOVER_CLOSE);
                         }
-                        if !self.flyout.pinned {
+                        if !self.flyout.pinned && !self.flyout.is_dragging() && !self.is_external_dragging {
                             let mut pt = POINT::default();
                             unsafe {
                                 let _ = GetCursorPos(&mut pt);
@@ -984,7 +1016,7 @@ fn main() {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = OleInitialize(None);
     }
 
     let msg_hwnd = create_message_window();
@@ -1008,7 +1040,7 @@ fn main() {
         SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, 0);
         stop_hooks();
         drop(app);
-        CoUninitialize();
+        OleUninitialize();
     }
 }
 

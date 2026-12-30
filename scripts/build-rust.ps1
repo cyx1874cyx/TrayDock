@@ -3,6 +3,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 Set-Location (Join-Path (Split-Path $PSScriptRoot -Parent) "rust")
 
 cargo build --release
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $exe = Join-Path $PWD "target\release\TrayDock.exe"
 $outDir = Join-Path (Split-Path $PSScriptRoot -Parent) "dist\rust-native"

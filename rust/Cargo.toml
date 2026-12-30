@@ -1,6 +1,6 @@
 [package]
 name = "traydock"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 
 [[bin]]
@@ -16,6 +16,7 @@ resvg = "0.44"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 wry = { version = "0.47", default-features = false }
 raw-window-handle = "0.6"
+windows-core = "0.58"
 
 [dependencies.windows]
 version = "0.58"
@@ -35,7 +36,9 @@ features = [
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
