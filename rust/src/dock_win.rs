@@ -4,9 +4,9 @@ use crate::fs_service::{wide_null, DockFolder};
 use crate::icon_service::IconService;
 use crate::render::{Color, LayeredSurface, RenderContext};
 use crate::taskbar::{
-    compute_dock_bounds, detect_taskbar_edge, embed_as_taskbar_child, get_dpi_scale,
-    get_primary_display_metrics, get_taskbar_rect, harden_overlay_window, resolve_dock_edge,
-    DockEdge, RectI,
+    compute_dock_bounds, detect_taskbar_edge, embed_as_taskbar_child, find_taskbar_hwnd,
+    get_dpi_scale, get_primary_display_metrics, get_taskbar_rect, harden_overlay_window,
+    resolve_dock_edge, DockEdge, RectI,
 };
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -207,7 +207,15 @@ impl DockWindow {
         self.scale = get_dpi_scale(self.hwnd);
         self.edge = resolve_dock_edge(&config.dock_edge);
         let want_embed = config.embed_in_taskbar && self.edge == detect_taskbar_edge();
-        if want_embed != self.embedded {
+        let actual_embedded = unsafe {
+            let tray = find_taskbar_hwnd();
+            !tray.0.is_null()
+                && windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                    self.hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GA_PARENT,
+                ) == tray
+        };
+        if want_embed != actual_embedded || want_embed != self.embedded {
             if embed_as_taskbar_child(self.hwnd, want_embed) {
                 self.embedded = want_embed;
             }

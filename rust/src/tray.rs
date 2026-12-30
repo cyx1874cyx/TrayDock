@@ -24,21 +24,32 @@ pub const CMD_TRAY_QUIT: u32 = 4004;
 pub struct TrayIcon {
     hwnd: HWND,
     uid: u32,
+    callback_msg: u32,
     hicon: HICON,
 }
 
 impl TrayIcon {
     pub fn create(hwnd: HWND, callback_msg: u32) -> Self {
         let hicon = load_png_as_hicon(TRAY_PNG).unwrap_or_default();
-        let uid = 1;
+        let tray = Self {
+            hwnd,
+            uid: 1,
+            callback_msg,
+            hicon,
+        };
+        tray.add_to_shell();
+        tray
+    }
+
+    pub fn add_to_shell(&self) {
         unsafe {
             let mut nid = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: uid,
+                hWnd: self.hwnd,
+                uID: self.uid,
                 uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-                uCallbackMessage: callback_msg,
-                hIcon: hicon,
+                uCallbackMessage: self.callback_msg,
+                hIcon: self.hicon,
                 ..Default::default()
             };
             let tip = "TrayDock · 任务栏文件夹收纳";
@@ -47,7 +58,6 @@ impl TrayIcon {
             }
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
-        Self { hwnd, uid, hicon }
     }
 
     pub fn show_menu(&self, dock_visible: bool) -> u32 {

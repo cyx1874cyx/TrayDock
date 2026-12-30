@@ -56,9 +56,10 @@ use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    GetWindowLongPtrW, IsWindow, KillTimer, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -102,6 +103,7 @@ struct PendingHover {
 
 struct AppController {
     msg_hwnd: HWND,
+    wm_taskbar_created: u32,
     config_store: ConfigStore,
     ctx: RenderContext,
     icons: IconService,
@@ -135,8 +137,14 @@ impl AppController {
         let root_watcher =
             RootWatcher::start(&config_store.data.root_folder, msg_hwnd, WM_ROOT_CHANGED);
 
+        let tb_msg = unsafe {
+            let name = wide_null("TaskbarCreated");
+            RegisterWindowMessageW(PCWSTR(name.as_ptr()))
+        };
+
         let mut app = Box::new(Self {
             msg_hwnd,
+            wm_taskbar_created: tb_msg,
             config_store,
             ctx,
             icons,
@@ -521,29 +529,29 @@ impl AppController {
                     self.reset_pinned_idle_timer();
                 }
                 FlyoutEvent::OpenItem { path } | FlyoutEvent::OpenFolder { path } => {
-                    open_path(&path);
                     if self.config_store.data.close_after_launch {
                         self.hide_flyout();
                     }
+                    open_path(&path);
                 }
                 FlyoutEvent::ContextAction { cmd, path, is_dir } => match cmd {
                     CMD_ITEM_OPEN => {
-                        open_path(&path);
                         if self.config_store.data.close_after_launch {
                             self.hide_flyout();
                         }
+                        open_path(&path);
                     }
                     CMD_ITEM_RUN_ADMIN => {
-                        run_as_admin(&path);
                         if self.config_store.data.close_after_launch {
                             self.hide_flyout();
                         }
+                        run_as_admin(&path);
                     }
                     CMD_ITEM_SHOW_EXPLORER => {
-                        show_in_explorer(&path);
                         if self.config_store.data.close_after_launch {
                             self.hide_flyout();
                         }
+                        show_in_explorer(&path);
                     }
                     CMD_ITEM_COPY_PATH => copy_text_to_clipboard(&path),
                     CMD_ITEM_PIN_FOLDER if is_dir => {
@@ -825,6 +833,24 @@ impl AppController {
     }
 
     fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if self.wm_taskbar_created != 0 && msg == self.wm_taskbar_created {
+            self.tray.add_to_shell();
+            let dock_alive = unsafe { IsWindow(self.dock.hwnd).as_bool() };
+            if !dock_alive {
+                if let Ok(new_dock) = DockWindow::create(&self.ctx, &self.config_store.data) {
+                    self.dock = new_dock;
+                    self.dock.set_folders(self.folders.clone());
+                    hooks::set_watched_dock(self.dock.hwnd);
+                }
+            }
+            self.dock.sync_parent(&self.config_store.data);
+            self.dock
+                .relayout_and_render(&self.ctx, &mut self.icons, &self.config_store.data);
+            if self.dock.visible {
+                self.dock.show();
+            }
+            return true;
+        }
         match msg {
             WM_TRAY_CALLBACK => {
                 let ev = lparam.0 as u32;
@@ -897,8 +923,8 @@ impl AppController {
                 if self.flyout.visible && !self.flyout.is_dragging() && !self.is_external_dragging {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                    let in_dock = self.dock.screen_bounds.contains(x, y, 4);
-                    let in_cap = self.flyout.capsule_screen_rect.contains(x, y, 4);
+                    let in_dock = self.dock.screen_bounds.contains(x, y, 6);
+                    let in_cap = self.flyout.contains_screen_point(x, y, 8);
                     if !in_dock && !in_cap {
                         self.hide_flyout();
                     }
@@ -985,7 +1011,7 @@ impl AppController {
                                 let _ = GetCursorPos(&mut pt);
                             }
                             let in_dock = self.dock.screen_bounds.contains(pt.x, pt.y, 6);
-                            let in_cap = self.flyout.capsule_screen_rect.contains(pt.x, pt.y, 6);
+                            let in_cap = self.flyout.contains_screen_point(pt.x, pt.y, 8);
                             if !in_dock && !in_cap {
                                 self.hide_flyout();
                             }

@@ -4,7 +4,8 @@ use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -19,49 +20,43 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const CF_UNICODETEXT: u32 = 13;
 
+/// Run ShellExecuteW on a detached STA thread so it can NEVER deadlock with explorer.exe
+/// while our Dock window is embedded as a child of Shell_TrayWnd.
+fn shell_execute_async(verb: Option<String>, file: String, params: Option<String>) {
+    let _ = std::thread::Builder::new()
+        .name("shell-exec".to_string())
+        .spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let verb_w = verb.as_deref().map(wide_null);
+            let file_w = wide_null(&file);
+            let params_w = params.as_deref().map(wide_null);
+            let _ = ShellExecuteW(
+                HWND::default(),
+                verb_w.as_ref().map(|v| PCWSTR(v.as_ptr())).unwrap_or(PCWSTR::null()),
+                PCWSTR(file_w.as_ptr()),
+                params_w.as_ref().map(|p| PCWSTR(p.as_ptr())).unwrap_or(PCWSTR::null()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            CoUninitialize();
+        });
+}
+
 pub fn open_path(path: &str) {
-    let file_w = wide_null(path);
-    let verb_w = wide_null("open");
-    unsafe {
-        let _ = ShellExecuteW(
-            HWND::default(),
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(file_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    // Pass NULL verb so Windows executes the exact same default action as double-clicking in Explorer.
+    shell_execute_async(None, path.to_string(), None);
 }
 
 pub fn run_as_admin(path: &str) {
-    let file_w = wide_null(path);
-    let verb_w = wide_null("runas");
-    unsafe {
-        let _ = ShellExecuteW(
-            HWND::default(),
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(file_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    shell_execute_async(Some("runas".to_string()), path.to_string(), None);
 }
 
 pub fn show_in_explorer(path: &str) {
-    let exe_w = wide_null("explorer.exe");
-    let args_w = wide_null(&format!("/select,\"{path}\""));
-    unsafe {
-        let _ = ShellExecuteW(
-            HWND::default(),
-            PCWSTR::null(),
-            PCWSTR(exe_w.as_ptr()),
-            PCWSTR(args_w.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    shell_execute_async(
+        None,
+        "explorer.exe".to_string(),
+        Some(format!("/select,\"{path}\"")),
+    );
 }
 
 pub fn copy_text_to_clipboard(text: &str) {

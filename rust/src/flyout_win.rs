@@ -52,10 +52,12 @@ pub enum FlyoutEvent {
     StartExternalDrag { path: String },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ItemPress {
     col_idx: usize,
     entry_idx: usize,
+    entry_path: String,
+    can_reorder: bool,
     start_x: f32,
     start_y: f32,
     grab_offset_y: f32,
@@ -582,9 +584,9 @@ impl FlyoutWindow {
         let dt = now.duration_since(self.last_anim_tick).as_secs_f32().clamp(0.001, 0.05);
         self.last_anim_tick = now;
 
-        // Upgrade sustained long-press (>= 220ms) into drag-reorder mode automatically
-        if let Some(press) = self.item_press {
-            if press.since.elapsed().as_millis() >= 220 {
+        // Upgrade sustained long-press (>= 380ms) into drag-reorder mode automatically
+        if let Some(press) = self.item_press.clone() {
+            if press.can_reorder && press.since.elapsed().as_millis() >= 380 {
                 let cy = self.mouse_pos.map(|(_, y)| y).unwrap_or(press.start_y);
                 self.begin_drag_from_press(press, cy);
             }
@@ -1400,7 +1402,23 @@ impl FlyoutWindow {
         self.sync_acrylic_backdrops(config.native_acrylic);
     }
 
+    pub fn contains_screen_point(&self, sx: i32, sy: i32, pad: i32) -> bool {
+        if !self.visible || self.columns.is_empty() {
+            return false;
+        }
+        let lx = (sx - self.window_bounds.x) as f32;
+        let ly = (sy - self.window_bounds.y) as f32;
+        let p = pad as f32;
+        self.columns.iter().any(|c| {
+            lx >= c.col_rect.x - p
+                && lx <= c.col_rect.x + c.col_rect.w + p
+                && ly >= c.col_rect.y - p
+                && ly <= c.col_rect.y + c.col_rect.h + p
+        })
+    }
+
     fn hit_test(&self, px: f32, py: f32) -> FlyoutHit {
+        let half_gap = 2.5 * self.scale;
         for (ci, col) in self.columns.iter().enumerate() {
             if !col.col_rect.contains(px, py) {
                 continue;
@@ -1422,7 +1440,11 @@ impl FlyoutWindow {
             }
             if col.list_rect.contains(px, py) {
                 for (fi, r) in col.item_rects.iter().enumerate() {
-                    if r.contains(px, py) {
+                    if px >= col.col_rect.x
+                        && px <= col.col_rect.x + col.col_rect.w
+                        && py >= r.y - half_gap
+                        && py <= r.y + r.h + half_gap
+                    {
                         return FlyoutHit::Item(ci, fi);
                     }
                 }
@@ -1508,8 +1530,9 @@ impl FlyoutWindow {
                 self.pending_events.push(FlyoutEvent::Activity);
                 if let FlyoutHit::Item(ci, fi) = self.hit_test(x, y) {
                     if let Some(col) = self.columns.get(ci) {
-                        // Enable drag-reorder when column is not actively filtered by search
-                        if col.search_query.trim().is_empty() && fi < col.entries.len() {
+                        let filtered = col.filtered_indices();
+                        if let Some(&ei) = filtered.get(fi) {
+                            let can_reorder = col.search_query.trim().is_empty();
                             let grab_offset_y = col
                                 .item_rects
                                 .get(fi)
@@ -1517,7 +1540,9 @@ impl FlyoutWindow {
                                 .unwrap_or(20.0);
                             self.item_press = Some(ItemPress {
                                 col_idx: ci,
-                                entry_idx: fi,
+                                entry_idx: ei,
+                                entry_path: col.entries[ei].path.clone(),
+                                can_reorder,
                                 start_x: x,
                                 start_y: y,
                                 grab_offset_y,
@@ -1569,24 +1594,19 @@ impl FlyoutWindow {
                     return Some((LRESULT(0), true));
                 }
 
-                if let Some(press) = self.item_press {
+                if let Some(press) = self.item_press.clone() {
                     let dx = (x - press.start_x).abs();
                     let dy = (y - press.start_y).abs();
-                    // Quick horizontal pull-out immediately initiates native file drag-out
-                    if dx >= 18.0 * self.scale && dx > dy * 1.35 {
-                        if let Some(entry) = self
-                            .columns
-                            .get(press.col_idx)
-                            .and_then(|c| c.entries.get(press.entry_idx))
-                        {
-                            let path = entry.path.clone();
-                            self.item_press = None;
-                            self.pending_events.push(FlyoutEvent::StartExternalDrag { path });
-                            return Some((LRESULT(0), true));
-                        }
+                    let elapsed = press.since.elapsed().as_millis();
+                    // Horizontal pull-out initiates native file drag-out
+                    if dx >= 24.0 * self.scale && dx > dy * 1.4 && elapsed >= 120 {
+                        let path = press.entry_path.clone();
+                        self.item_press = None;
+                        self.pending_events.push(FlyoutEvent::StartExternalDrag { path });
+                        return Some((LRESULT(0), true));
                     }
                     let dist = (dx * dx + dy * dy).sqrt();
-                    if dist >= 7.0 * self.scale && press.since.elapsed().as_millis() >= 110 {
+                    if press.can_reorder && dist >= 10.0 * self.scale && elapsed >= 180 {
                         self.begin_drag_from_press(press, y);
                         return Some((LRESULT(0), true));
                     }
@@ -1655,7 +1675,7 @@ impl FlyoutWindow {
                     return Some((LRESULT(0), true));
                 }
 
-                self.item_press = None;
+                let prev_press = self.item_press.take();
                 let hit = self.hit_test(x, y);
                 match hit {
                     FlyoutHit::BtnPin => self.pending_events.push(FlyoutEvent::TogglePinned),
@@ -1698,7 +1718,17 @@ impl FlyoutWindow {
                             }
                         }
                     }
-                    FlyoutHit::None => {}
+                    FlyoutHit::None => {
+                        // Fallback: if mouse barely moved from mousedown on an item, still open it!
+                        if let Some(press) = prev_press {
+                            let dist = ((x - press.start_x).powi(2) + (y - press.start_y).powi(2)).sqrt();
+                            if dist <= 14.0 * self.scale {
+                                self.pending_events.push(FlyoutEvent::OpenItem {
+                                    path: press.entry_path,
+                                });
+                            }
+                        }
+                    }
                 }
                 return Some((LRESULT(0), true));
             }
