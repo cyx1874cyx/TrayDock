@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrayDock 设置</title>
+  <link rel="stylesheet" href="common.css" />
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <div class="md-app">
+    <header class="md-topbar">
+      <div class="md-brand">
+        <span class="md-brand-icon">
+          <span class="fluent" aria-hidden="true">&#xE8FD;</span>
+        </span>
+        <span class="md-brand-title">TrayDock</span>
+        <span class="md-brand-sub">偏好设置</span>
+      </div>
+    </header>
+
+    <div class="md-layout">
+      <!-- Navigation -->
+      <nav class="md-nav">
+        <button class="md-nav-pill active" data-tab="folders">
+          <span class="fluent" aria-hidden="true">&#xE8B7;</span>
+          <span>文件夹与排序</span>
+        </button>
+        <button class="md-nav-pill" data-tab="dock">
+          <span class="fluent" aria-hidden="true">&#xE8A1;</span>
+          <span>收纳条与菜单</span>
+        </button>
+        <button class="md-nav-pill" data-tab="appearance">
+          <span class="fluent" aria-hidden="true">&#xE790;</span>
+          <span>外观</span>
+        </button>
+        <button class="md-nav-pill" data-tab="behavior">
+          <span class="fluent" aria-hidden="true">&#xE713;</span>
+          <span>交互与启动</span>
+        </button>
+      </nav>
+
+      <main class="md-content">
+        <!-- Tab 1: Folders & Order -->
+        <section class="tab-panel active" id="tab-folders">
+          <div class="md-page-head">
+            <h1>文件夹与排序</h1>
+            <p>根目录下的一级文件夹会自动固定到收纳条。你也可以单独添加文件夹。</p>
+          </div>
+
+          <div class="md-section-label">收纳根目录</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">文件夹路径</div>
+                <div class="md-row-desc" id="root-folder-display">尚未选择根目录</div>
+              </div>
+              <div class="md-btn-group">
+                <button id="btn-choose-root" class="md-btn-tonal">选择目录</button>
+                <button id="btn-clear-root" class="md-btn-outlined">清除</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="md-section-bar">
+            <div class="md-section-label">已固定的文件夹</div>
+            <button id="btn-pin-more" class="md-btn-filled">
+              <span class="fluent" aria-hidden="true">&#xE710;</span>
+              <span>固定文件夹</span>
+            </button>
+          </div>
+          <div class="md-card md-card-list">
+            <div id="pinned-list" class="pinned-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Dock & Flyout Placement -->
+        <section class="tab-panel" id="tab-dock">
+          <div class="md-page-head">
+            <h1>收纳条与二级菜单</h1>
+            <p>调整收纳条的位置、图标数量和二级菜单的显示方式。</p>
+          </div>
+
+          <div class="md-section-label">任务栏收纳条</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">嵌入任务栏空白区（无缝纯图标模式）</div>
+                <div class="md-row-desc">直接利用任务栏空白区域常驻图标，不额外占用桌面空间</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-embed-taskbar" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">工具栏同时显示的图标个数</div>
+                <div class="md-row-desc">设为“全部显示”即可完整平铺，无需上下滑动</div>
+              </div>
+              <select id="sel-max-icons" class="md-select">
+                <option value="0">全部显示（推荐）</option>
+                <option value="5">最多 5 个</option>
+                <option value="6">最多 6 个</option>
+                <option value="8">最多 8 个</option>
+                <option value="10">最多 10 个</option>
+                <option value="12">最多 12 个</option>
+                <option value="15">最多 15 个</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">任务栏图标大小</div>
+                <div class="md-row-desc">目录较多时选“紧凑”可在空白区排下更多图标</div>
+              </div>
+              <select id="sel-dock-icon-size" class="md-select">
+                <option value="small">紧凑（34px）</option>
+                <option value="normal">标准（40px）</option>
+                <option value="large">较大（44px）</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">停靠边缘</div>
+                <div class="md-row-desc" id="detected-edge-hint">当前自动检测任务栏位置：屏幕左侧</div>
+              </div>
+              <select id="sel-dock-edge" class="md-select">
+                <option value="auto">自动贴合任务栏</option>
+                <option value="left">屏幕左侧（竖向）</option>
+                <option value="bottom">屏幕底部（横向）</option>
+                <option value="right">屏幕右侧（竖向）</option>
+                <option value="top">屏幕顶部（横向）</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">悬浮模式显示样式</div>
+                <div class="md-row-desc">关闭“嵌入任务栏”后使用的悬浮条样式</div>
+              </div>
+              <select id="sel-dock-style" class="md-select">
+                <option value="labeled">展开（图标 + 文件夹名）</option>
+                <option value="compact">紧凑（图标 + 下方小字）</option>
+                <option value="icon-only">极简（仅图标）</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">重置收纳条位置</div>
+                <div class="md-row-desc">恢复到任务栏空白区的默认居中位置</div>
+              </div>
+              <button id="btn-reset-offset" class="md-btn-outlined">恢复居中</button>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">始终置顶显示</div>
+                <div class="md-row-desc">保持收纳条始终处于任务栏及窗口上方</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-always-on-top" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="md-section-label">二级菜单</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">显示顶部文件夹名称</div>
+                <div class="md-row-desc">关闭后隐藏竖条顶部的目录标题文字</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-show-flyout-title" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">显示顶部四个操作按钮</div>
+                <div class="md-row-desc">显示固定、搜索、打开目录和关闭按钮</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-show-flyout-actions" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">二级菜单同时显示的图标个数</div>
+                <div class="md-row-desc">超出个数时可滚轮平滑滚动，设为“自动”则按屏幕高度展开</div>
+              </div>
+              <select id="sel-flyout-max-items" class="md-select">
+                <option value="0">自动适配屏幕高度</option>
+                <option value="4">最多 4 个</option>
+                <option value="5">最多 5 个</option>
+                <option value="6">最多 6 个</option>
+                <option value="7">最多 7 个</option>
+                <option value="8">最多 8 个</option>
+                <option value="9">最多 9 个</option>
+                <option value="10">最多 10 个</option>
+                <option value="12">最多 12 个</option>
+                <option value="15">最多 15 个</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">二级菜单基准位置</div>
+                <div class="md-row-desc">默认固定居中，也可跟随收纳条上下偏移或跟随当前图标</div>
+              </div>
+              <select id="sel-flyout-pos" class="md-select">
+                <option value="center">固定居中（默认）</option>
+                <option value="follow-dock">跟随收纳条偏移（随收纳条中心移动）</option>
+                <option value="top">固定靠上</option>
+                <option value="bottom">固定靠下</option>
+                <option value="follow">跟随当前悬停图标</option>
+              </select>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">垂直中心偏移（Y 轴）</div>
+                <div class="md-row-desc">负值向上微调、正值向下微调</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip"><span id="flyout-oy-val">0</span> px</span>
+                <input type="range" id="rng-flyout-oy" min="-400" max="400" step="10" value="0" class="md-slider" />
+                <button id="btn-reset-flyout-pos" class="md-btn-outlined">归零</button>
+              </div>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">水平间距偏移（X 轴）</div>
+                <div class="md-row-desc">调整二级竖条距离任务栏的间距</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip"><span id="flyout-ox-val">0</span> px</span>
+                <input type="range" id="rng-flyout-ox" min="0" max="160" step="4" value="0" class="md-slider" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Appearance -->
+        <section class="tab-panel" id="tab-appearance">
+          <div class="md-page-head">
+            <h1>外观</h1>
+            <p>调整深色毛玻璃不透明度、主题强调色与二级菜单图标尺寸。</p>
+          </div>
+
+          <div class="md-section-label">视觉质感</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">毛玻璃不透明度</div>
+                <div class="md-row-desc">调节二级菜单与悬浮条的背景通透感</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip" id="opacity-val">86%</span>
+                <input type="range" id="rng-opacity" min="55" max="98" value="86" class="md-slider" />
+              </div>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">主题强调色</div>
+                <div class="md-row-desc">用于选中指示条、高亮边框与悬停光晕</div>
+              </div>
+              <div class="color-swatches" id="color-swatches">
+                <button class="swatch" data-color="#38bdf8" style="background:#38bdf8" title="天蓝"></button>
+                <button class="swatch" data-color="#a8c7fa" style="background:#a8c7fa" title="Material 晴空蓝"></button>
+                <button class="swatch" data-color="#34d399" style="background:#34d399" title="翡翠绿"></button>
+                <button class="swatch" data-color="#a78bfa" style="background:#a78bfa" title="星云紫"></button>
+                <button class="swatch" data-color="#f472b6" style="background:#f472b6" title="樱花粉"></button>
+                <button class="swatch" data-color="#fbbf24" style="background:#fbbf24" title="琥珀金"></button>
+                <button class="swatch" data-color="#fb7185" style="background:#fb7185" title="珊瑚红"></button>
+              </div>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">二级菜单图标密度</div>
+                <div class="md-row-desc">控制弹出竖条中每个软件大图标的尺寸</div>
+              </div>
+              <select id="sel-item-size" class="md-select">
+                <option value="compact">紧凑（38px）</option>
+                <option value="normal">标准（44px，推荐）</option>
+                <option value="large">宽松（50px）</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Behavior -->
+        <section class="tab-panel" id="tab-behavior">
+          <div class="md-page-head">
+            <h1>交互与启动</h1>
+            <p>自定义悬停响应速度、文件后缀显示规则及 Windows 开机自启。</p>
+          </div>
+
+          <div class="md-section-label">悬停响应</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">悬停展开延迟</div>
+                <div class="md-row-desc">鼠标移到任务栏图标后多久展开二级菜单</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip"><span id="open-delay-val">70</span> ms</span>
+                <input type="range" id="rng-open-delay" min="0" max="300" step="10" value="70" class="md-slider" />
+              </div>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">移出自动收起延迟</div>
+                <div class="md-row-desc">鼠标离开后保留时间，避免斜向移动时误收起</div>
+              </div>
+              <div class="md-slider-group">
+                <span class="md-value-chip"><span id="close-delay-val">260</span> ms</span>
+                <input type="range" id="rng-close-delay" min="120" max="600" step="20" value="260" class="md-slider" />
+              </div>
+            </div>
+          </div>
+
+          <div class="md-section-label">文件显示与启动</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">隐藏快捷方式后缀（.lnk / .url）</div>
+                <div class="md-row-desc">干净显示应用名称，不显示快捷方式扩展名</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-hide-shortcut-ext" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">隐藏所有文件扩展名</div>
+                <div class="md-row-desc">同时隐藏 .exe、.ini、.pdf 等普通文件后缀</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-hide-all-ext" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">点击启动后自动收起菜单</div>
+                <div class="md-row-desc">打开应用或文件后自动隐藏二级竖条</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-close-after-launch" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title">开机自动启动</div>
+                <div class="md-row-desc">登录 Windows 时自动静默运行 TrayDock</div>
+              </div>
+              <label class="md-switch">
+                <input type="checkbox" id="chk-auto-start" />
+                <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Material Design 3 Dialog: Icon Picker -->
+  <div id="icon-modal" class="md-dialog-backdrop hidden">
+    <div class="md-dialog">
+      <div class="md-dialog-header">
+        <div>
+          <div class="md-dialog-title" id="icon-modal-title">更改文件夹图标</div>
+          <div class="md-row-desc">点击图标即可应用，也可以选择本地 PNG、SVG 或 ICO 图片</div>
+        </div>
+        <button id="btn-close-modal" class="md-btn-outlined">关闭</button>
+      </div>
+      <div class="md-dialog-toolbar">
+        <button id="btn-upload-icon" class="md-btn-filled">选择本地图标</button>
+        <label class="md-color-chip">
+          <span>自定义颜色</span>
+          <input type="color" id="modal-icon-color" value="#38bdf8" />
+        </label>
+        <button id="btn-reset-icon" class="md-btn-outlined">恢复自动匹配</button>
+      </div>
+      <div id="icon-grid" class="icon-grid"></div>
+    </div>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

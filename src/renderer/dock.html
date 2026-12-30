@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title></title>
+  <link rel="stylesheet" href="common.css" />
+  <link rel="stylesheet" href="dock.css" />
+</head>
+<body>
+  <div id="dock-shell" class="dock-shell edge-left style-icon-only embedded">
+    <div id="dock-panel" class="dock-panel">
+      <!-- Folder icon buttons -->
+      <div id="folder-list" class="folder-list"></div>
+
+      <!-- Compact empty state that fits right inside the 48px taskbar -->
+      <div id="empty-state" class="empty-state hidden">
+        <button id="btn-pick-root" class="taskbar-empty-btn" title="点击选择收纳根目录">
+          <span class="fluent" aria-hidden="true">&#xE710;</span>
+        </button>
+      </div>
+
+      <!-- Quiet bottom utility icons (subtle until hovered) -->
+      <div class="dock-actions">
+        <button id="btn-add-folder" class="icon-btn quiet-btn" title="固定新文件夹 / 选择目录">
+          <span class="fluent" aria-hidden="true">&#xE710;</span>
+        </button>
+        <button id="btn-settings" class="icon-btn quiet-btn" title="偏好设置">
+          <span class="fluent" aria-hidden="true">&#xE713;</span>
+        </button>
+      </div>
+
+      <!-- Subtle drag handle moved to bottom with no hover tooltip -->
+      <div id="drag-handle" class="drag-handle">
+        <span class="grip-dots"></span>
+      </div>
+    </div>
+  </div>
+  <script src="icons.js"></script>
+  <script src="dock.js"></script>
+</body>
+</html>

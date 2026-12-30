@@ -1,0 +1,365 @@
+/* Full-height transparent canvas lane: glass capsule morphs smoothly inside without OS window resize! */
+.flyout-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.columns-wrap {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  will-change: transform, opacity;
+  /* Apple Dynamic Island / macOS fluid spring positioning */
+  transition:
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Limit the shorter transition to explicit opens, leaving hover and exit intact. */
+.flyout-root.click-open:not(.is-hidden) .columns-wrap {
+  transition-duration: 170ms, 90ms, 80ms;
+}
+
+.flyout-root.click-open .col-list.layer-entering {
+  animation-duration: 135ms;
+}
+
+.flyout-root.click-open .col-list.layer-leaving {
+  animation-duration: 100ms;
+}
+
+.flyout-root.edge-right .columns-wrap {
+  left: auto;
+  right: 8px;
+  flex-direction: row-reverse;
+}
+
+/* Initial hidden / exit state: Apple optical blur + subtle scale-fade */
+.flyout-root.is-hidden .columns-wrap {
+  opacity: 0;
+  filter: blur(8px);
+  pointer-events: none;
+}
+
+/* Persistent glass capsule that fluidly morphs height between folders (Dynamic Island style) */
+.flyout-column {
+  pointer-events: auto;
+  position: relative;
+  width: 108px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
+  will-change: height;
+  transition:
+    height 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 220ms ease;
+}
+
+.flyout-column.sub-column {
+  width: 104px;
+  animation: subReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes subReveal {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateX(-10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateX(0) scale(1);
+  }
+}
+
+.flyout-column.drop-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-glass);
+}
+
+/* Compact vertical header */
+.col-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 9px 6px 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+
+.col-header.hidden {
+  display: none;
+}
+
+.col-title {
+  width: 100%;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+  transition: opacity 180ms ease;
+}
+
+.col-title.hidden {
+  display: none;
+}
+
+.col-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.col-header-actions.hidden {
+  display: none;
+}
+
+.col-header-actions .icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.col-header-actions .icon-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.icon-btn.pinned-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.search-bar {
+  padding: 6px 6px 2px;
+  flex-shrink: 0;
+}
+
+.search-bar.hidden {
+  display: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.search-input:focus {
+  border-color: var(--accent-border);
+}
+
+.search-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* Cross-dissolve viewport inside glass capsule */
+.col-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.col-list {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 6px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  scrollbar-width: none;
+  will-change: transform, opacity, filter;
+}
+
+.col-list::-webkit-scrollbar {
+  width: 3px;
+}
+
+/* Apple optical blur cross-dissolve when switching folders */
+.col-list.layer-entering {
+  animation: appleLayerIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.col-list.layer-leaving {
+  pointer-events: none;
+  animation: appleLayerOut 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes appleLayerIn {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(var(--slide-from, 10px)) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes appleLayerOut {
+  from {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(var(--slide-to, -10px)) scale(0.94);
+  }
+}
+
+.menu-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 4px 6px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: background 140ms ease, border-color 140ms ease;
+  flex-shrink: 0;
+  z-index: 1;
+}
+
+.menu-item:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(255, 255, 255, 0.09);
+  z-index: 10;
+}
+
+.menu-item.sub-open {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  z-index: 10;
+}
+
+.menu-item:active .item-icon {
+  transform: scale(0.92) !important;
+}
+
+/* macOS Dock magnification target */
+.item-icon {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transform-origin: center center;
+  will-change: transform;
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), filter 150ms ease;
+}
+
+.col-list.dock-wave-active .item-icon {
+  transition: transform 45ms linear, filter 90ms ease;
+}
+
+.size-compact .item-icon {
+  width: 38px;
+  height: 38px;
+}
+
+.size-large .item-icon {
+  width: 50px;
+  height: 50px;
+}
+
+.item-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 9px;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.4));
+}
+
+.item-icon svg {
+  width: 40px;
+  height: 40px;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.4));
+}
+
+.dir-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: rgba(20, 22, 30, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dir-badge svg {
+  width: 9px;
+  height: 9px;
+  filter: none;
+}
+
+.item-name {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  padding: 0 2px;
+  transition: color 130ms ease;
+}
+
+.menu-item:hover .item-name,
+.menu-item.sub-open .item-name {
+  color: var(--text-primary);
+}
+
+.col-empty {
+  padding: 24px 8px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}

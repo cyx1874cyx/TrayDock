@@ -1,0 +1,15 @@
+{
+  "name": "traydock-menu",
+  "version": "1.0.0",
+  "description": "Fluent Glass Taskbar Dock & Hover Folder Menu (inspired by SystemTrayMenu)",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "dist": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

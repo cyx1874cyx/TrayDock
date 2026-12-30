@@ -1,0 +1,331 @@
+.dock-shell {
+  width: 100%;
+  height: fit-content;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Seamless Taskbar-Embedded Mode: zero box, zero border, blends into native taskbar */
+.dock-shell.embedded {
+  padding: 0;
+}
+
+.dock-shell.embedded .dock-panel {
+  width: 100%;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 2px 0;
+  gap: 2px;
+  align-items: center;
+}
+
+/* Optional Floating Mode (if user disables taskbar-embed in settings) */
+.dock-shell.floating {
+  padding: 6px;
+  width: fit-content;
+}
+
+.dock-shell.floating .dock-panel {
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.01) 42%, rgba(0, 0, 0, 0.14) 100%),
+    var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-outer);
+  box-shadow: var(--shadow-glass), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding: 6px;
+  gap: 3px;
+}
+
+.dock-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: background 160ms ease;
+}
+
+.dock-panel.drag-over {
+  background: rgba(56, 189, 248, 0.14);
+  border-radius: 10px;
+}
+
+.dock-shell.horizontal {
+  width: fit-content;
+  height: 100%;
+}
+
+.dock-shell.horizontal .dock-panel {
+  flex-direction: row;
+  padding: 0 2px;
+  height: 100%;
+}
+
+/* Subtle drag handle */
+.drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 12px;
+  cursor: grab;
+  opacity: 0.18;
+  transition: opacity 160ms ease;
+  flex-shrink: 0;
+}
+
+.dock-panel:hover .drag-handle {
+  opacity: 0.55;
+}
+
+.drag-handle:hover {
+  opacity: 0.95 !important;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.grip-dots {
+  width: 18px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.dock-shell.horizontal .drag-handle {
+  width: 12px;
+  height: 34px;
+}
+
+.dock-shell.horizontal .grip-dots {
+  width: 3px;
+  height: 18px;
+}
+
+/* Folder icons list — no 100vh cap so window grows to show all configured icons! */
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.folder-list::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-shell.horizontal .folder-list {
+  flex-direction: row;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Native Win11 Taskbar-style icon button */
+.folder-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dock-btn-size, 40px);
+  height: var(--dock-btn-size, 40px);
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, transform 90ms ease;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+/* Left accent pill — matches native Win11 taskbar active indicator */
+.folder-item::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  transform: translateY(-50%) scaleY(0.25);
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 150ms ease, transform 170ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.dock-shell.edge-right .folder-item::before {
+  left: auto;
+  right: -3px;
+}
+
+.dock-shell.horizontal .folder-item::before {
+  left: 50%;
+  top: auto;
+  bottom: -2px;
+  transform: translateX(-50%) scaleX(0.25);
+  width: 18px;
+  height: 3px;
+}
+
+.folder-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+.folder-item.active {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.folder-item.active::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+
+.dock-shell.horizontal .folder-item.active::before {
+  transform: translateX(-50%) scaleX(1);
+}
+
+.folder-item:active {
+  transform: scale(0.93);
+}
+
+.folder-item.drop-target {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: var(--accent);
+}
+
+.folder-icon-wrap {
+  width: var(--dock-icon-size, 24px);
+  height: var(--dock-icon-size, 24px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  position: relative;
+}
+
+.preset-svg,
+.folder-svg {
+  width: var(--dock-icon-size, 23px);
+  height: var(--dock-icon-size, 23px);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+  transition: transform 130ms ease;
+}
+
+.custom-icon-img {
+  width: var(--dock-icon-size, 24px);
+  height: var(--dock-icon-size, 24px);
+  object-fit: contain;
+  border-radius: 5px;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+  transition: transform 130ms ease;
+}
+
+.folder-item:hover .preset-svg,
+.folder-item:hover .folder-svg,
+.folder-item:hover .custom-icon-img {
+  transform: scale(1.08);
+}
+
+/* Subtle 1-char micro monogram on folder icon so icons are recognizable at a glance */
+.folder-char {
+  position: absolute;
+  bottom: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: rgba(15, 23, 42, 0.82);
+  line-height: 1;
+  pointer-events: none;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* Labeled / Compact variants (only used when floating mode) */
+.folder-label {
+  display: none;
+}
+
+.dock-shell.floating.style-labeled .folder-item {
+  width: auto;
+  min-width: 132px;
+  height: 36px;
+  padding: 0 10px;
+  justify-content: flex-start;
+  gap: 9px;
+}
+
+.dock-shell.floating.style-labeled .folder-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 104px;
+}
+
+/* Empty state button that fits cleanly inside the taskbar */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 0;
+}
+
+.empty-state.hidden {
+  display: none;
+}
+
+.taskbar-empty-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  border: 1px dashed rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, transform 100ms ease;
+}
+
+.taskbar-empty-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+  transform: scale(1.04);
+}
+
+.taskbar-empty-btn .fluent {
+  font-size: 20px;
+}
+
+/* Quiet bottom utility buttons */
+.dock-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  margin-top: 2px;
+  opacity: 0.65;
+  transition: opacity 160ms ease;
+}
+
+.dock-panel:hover .dock-actions {
+  opacity: 0.92;
+}
+
+.dock-shell.horizontal .dock-actions {
+  flex-direction: row;
+  margin-top: 0;
+  margin-left: 2px;
+}
+
+.quiet-btn {
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  color: #eee;
+}
