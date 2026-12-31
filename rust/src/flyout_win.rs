@@ -765,17 +765,14 @@ impl FlyoutWindow {
             let row_gap = (8.0 * s).round();
             let count = self.columns.len().max(1);
             let total_rows_h = row_h + (count.saturating_sub(1) as f32) * (row_h + row_gap);
+            let edge_pad = (2.0 * s).round();
             let canvas_w = wa.width;
-            let canvas_h = (total_rows_h + shadow_pad * 2.0).ceil() as i32;
+            let canvas_h = (total_rows_h + shadow_pad + edge_pad).ceil() as i32;
 
             let canvas_y = match self.edge {
-                DockEdge::Bottom => {
-                    (self.dock_bounds.y - canvas_h - edge_gap + shadow_pad as i32).max(wa.y)
-                }
-                DockEdge::Top => {
-                    (self.dock_bounds.y + self.dock_bounds.height + edge_gap - shadow_pad as i32)
-                        .min((wa.y + wa.height - canvas_h).max(wa.y))
-                }
+                DockEdge::Bottom => (self.dock_bounds.y - canvas_h - edge_gap).max(wa.y),
+                DockEdge::Top => (self.dock_bounds.y + self.dock_bounds.height + edge_gap)
+                    .min((wa.y + wa.height - canvas_h).max(wa.y)),
                 _ => wa.y,
             };
 
@@ -979,6 +976,8 @@ impl FlyoutWindow {
         let s = self.scale;
         let shadow_pad = (14.0 * s).round();
         if self.edge.is_horizontal() {
+            let edge_pad = (2.0 * s).round();
+            let top_pad = if self.edge == DockEdge::Top { edge_pad } else { shadow_pad };
             let max_w = self
                 .columns
                 .iter()
@@ -986,9 +985,9 @@ impl FlyoutWindow {
                 .fold(160.0 * s, f32::max);
             self.capsule_screen_rect = RectI {
                 x: self.window_bounds.x + self.current_main_pos.round() as i32,
-                y: self.window_bounds.y + shadow_pad as i32,
+                y: self.window_bounds.y + top_pad as i32,
                 width: max_w.round() as i32,
-                height: (self.window_bounds.height - (shadow_pad as i32) * 2).max(80),
+                height: (self.window_bounds.height - (shadow_pad + edge_pad) as i32).max(80),
             };
         } else {
             let max_h = self
@@ -1074,7 +1073,7 @@ impl FlyoutWindow {
         let s = self.scale;
         let wb = self.window_bounds;
         let row_gap = (8.0 * s).round();
-        let shadow_pad = (14.0 * s).round();
+        let edge_pad = (2.0 * s).round();
         let show_title = config.show_flyout_title;
         let show_actions = config.show_flyout_actions;
         let icon_px = (Self::item_icon_dip(config) * s).round();
@@ -1095,14 +1094,14 @@ impl FlyoutWindow {
             let cw = self.columns[ci].current_span;
             let cx = self.current_main_pos + (max_w - cw) * 0.5;
             let cy = if self.edge == DockEdge::Bottom {
-                let mut y = wb.height as f32 - shadow_pad - ch;
+                let mut y = wb.height as f32 - edge_pad - ch;
                 for prev in 1..=ci {
                     let prev_h = self.columns[prev - 1].cross_size.max(104.0 * s);
                     y -= row_gap + prev_h;
                 }
                 y
             } else {
-                let mut y = shadow_pad;
+                let mut y = edge_pad;
                 for prev in 0..ci {
                     let prev_h = self.columns[prev].cross_size.max(104.0 * s);
                     y += prev_h + row_gap;
@@ -1113,8 +1112,13 @@ impl FlyoutWindow {
             let col_rect = RectF { x: cx, y: cy, w: cw, h: ch };
             self.columns[ci].col_rect = col_rect;
 
-            // Glass capsule background
+            // Glass capsule background (clip shadow on the taskbar-facing side so it never bleeds onto the taskbar)
             let capsule_radius = if config.native_acrylic { 8.0 * s } else { 20.0 * s };
+            if self.edge == DockEdge::Bottom {
+                self.surface.push_clip(0.0, 0.0, wb.width as f32, cy + ch + 1.0 * s);
+            } else {
+                self.surface.push_clip(0.0, (cy - 1.0 * s).max(0.0), wb.width as f32, wb.height as f32);
+            }
             self.surface.fill_glass_capsule(
                 cx,
                 cy,
@@ -1126,6 +1130,7 @@ impl FlyoutWindow {
                 &config.accent_color,
                 config.native_acrylic,
             );
+            self.surface.pop_clip();
 
             // Left sidebar header (title + action buttons + optional inline search box)
             let search_vis = self.columns[ci].search_visible;
