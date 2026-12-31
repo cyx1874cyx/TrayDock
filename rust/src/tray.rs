@@ -26,6 +26,7 @@ pub struct TrayIcon {
     uid: u32,
     callback_msg: u32,
     hicon: HICON,
+    removed: bool,
 }
 
 impl TrayIcon {
@@ -36,9 +37,26 @@ impl TrayIcon {
             uid: 1,
             callback_msg,
             hicon,
+            removed: false,
         };
         tray.add_to_shell();
         tray
+    }
+
+    pub fn remove_from_shell(&mut self) {
+        if self.removed {
+            return;
+        }
+        self.removed = true;
+        unsafe {
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: self.uid,
+                ..Default::default()
+            };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
     }
 
     pub fn add_to_shell(&self) {
@@ -120,14 +138,8 @@ impl TrayIcon {
 
 impl Drop for TrayIcon {
     fn drop(&mut self) {
+        self.remove_from_shell();
         unsafe {
-            let nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: self.hwnd,
-                uID: self.uid,
-                ..Default::default()
-            };
-            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             if !self.hicon.0.is_null() {
                 let _ = DestroyIcon(self.hicon);
             }

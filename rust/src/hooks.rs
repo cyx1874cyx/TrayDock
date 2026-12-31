@@ -329,10 +329,18 @@ pub fn start_hooks(
 }
 
 pub fn stop_hooks() {
+    WATCHED_DOCK_HWND.store(0, Ordering::Relaxed);
+    FLYOUT_ACTIVE.store(false, Ordering::Relaxed);
     let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
     if tid != 0 {
         unsafe {
             let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        let start = Instant::now();
+        while HOOK_THREAD_ID.load(Ordering::Relaxed) != 0
+            && start.elapsed() < Duration::from_millis(180)
+        {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }

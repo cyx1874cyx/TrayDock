@@ -2487,6 +2487,18 @@ impl FlyoutWindow {
     }
 }
 
+impl Drop for FlyoutWindow {
+    fn drop(&mut self) {
+        self.hide_all_acrylic();
+        unsafe {
+            if !self.hwnd.0.is_null() {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn flyout_wnd_proc(
     hwnd: HWND,
     msg: u32,

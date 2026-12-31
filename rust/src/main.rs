@@ -55,11 +55,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, GWLP_USERDATA, MSG, MSGFLT_ALLOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer,
+    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, MSGFLT_ALLOW, PM_REMOVE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -840,6 +841,35 @@ impl AppController {
         }
     }
 
+    fn prepare_quit(&mut self) {
+        // 1. Stop global hooks first so no background thread touches dock/taskbar during teardown
+        stop_hooks();
+        // 2. Kill timers and close secondary windows
+        self.stop_anim_timer();
+        self.cancel_open_timer();
+        self.cancel_close_timer();
+        unsafe {
+            let _ = KillTimer(self.msg_hwnd, TIMER_PINNED_IDLE);
+            let _ = KillTimer(self.msg_hwnd, TIMER_WATCHDOG);
+        }
+        self.flyout.hide_immediately();
+        self.settings_win = None;
+        // 3. Detach DockWindow from Shell_TrayWnd and destroy it while our message queue is still active
+        self.dock.cleanup();
+        unsafe {
+            let mut msg = MSG::default();
+            for _ in 0..16 {
+                if !PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        // 4. Remove tray icon cleanly after detaching from Shell_TrayWnd
+        self.tray.remove_from_shell();
+    }
+
     fn ensure_dock_alive(&mut self) -> bool {
         let dock_alive = unsafe { IsWindow(self.dock.hwnd).as_bool() };
         if !dock_alive {
@@ -905,9 +935,12 @@ impl AppController {
                             self.refresh_folders_and_ui();
                         }
                         CMD_TRAY_SETTINGS => self.open_settings(None),
-                        CMD_TRAY_QUIT => unsafe {
-                            PostQuitMessage(0);
-                        },
+                        CMD_TRAY_QUIT => {
+                            self.prepare_quit();
+                            unsafe {
+                                PostQuitMessage(0);
+                            }
+                        }
                         _ => {}
                     }
                 } else if ev == WM_LBUTTONUP {
@@ -1108,8 +1141,9 @@ fn main() {
             }
         }
         SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, 0);
-        stop_hooks();
+        app.prepare_quit();
         drop(app);
+        let _ = DestroyWindow(msg_hwnd);
         OleUninitialize();
     }
 }

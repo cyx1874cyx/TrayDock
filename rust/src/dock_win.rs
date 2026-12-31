@@ -18,14 +18,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetCursorPos,
-    GetWindowLongPtrW, LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
-    WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    GetCursorPos, GetWindowLongPtrW, IsWindow, LoadCursorW, RegisterClassExW, SetCursor,
+    SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    GWLP_USERDATA, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR,
+    MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_TOPALIGN, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const CMD_DOCK_CHANGE_ICON: u32 = 4101;
@@ -1231,11 +1231,36 @@ impl DockWindow {
             );
         }
     }
+    /// Cleanly detach from Shell_TrayWnd and destroy the dock window before process teardown.
+    /// Prevents cross-process input-queue deadlock with explorer.exe on exit.
+    pub fn cleanup(&mut self) {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        let hwnd = self.hwnd;
+        self.hwnd = HWND::default();
+        self.visible = false;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if IsWindow(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                revoke_drop_target(hwnd);
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                if self.embedded || (style & WS_CHILD.0) != 0 {
+                    let _ = SetParent(hwnd, HWND::default());
+                    let new_style = (style & !WS_CHILD.0) | WS_POPUP.0;
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, new_style as isize);
+                    self.embedded = false;
+                }
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
 }
 
 impl Drop for DockWindow {
     fn drop(&mut self) {
-        revoke_drop_target(self.hwnd);
+        self.cleanup();
     }
 }
 
