@@ -60,7 +60,7 @@ struct ItemPress {
     can_reorder: bool,
     start_x: f32,
     start_y: f32,
-    grab_offset_y: f32,
+    grab_offset: f32,
     since: Instant,
 }
 
@@ -69,8 +69,8 @@ struct DragReorder {
     col_idx: usize,
     src_idx: usize,
     target_idx: usize,
-    cur_y: f32,
-    grab_offset_y: f32,
+    cur_pos: f32,
+    grab_offset: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -105,7 +105,7 @@ pub struct FlyoutColumn {
     pub search_visible: bool,
     pub search_query: String,
     pub open_sub_path: Option<String>,
-    pub scroll_y: f32,
+    pub scroll_pos: f32,
     pub max_scroll: f32,
 
     // Layout rects (physical window px)
@@ -118,9 +118,10 @@ pub struct FlyoutColumn {
     search_rect: RectF,
     list_rect: RectF,
     item_rects: Vec<RectF>,
-    natural_height: f32,
-    target_height: f32,
-    current_height: f32,
+    cross_size: f32,
+    natural_span: f32,
+    target_span: f32,
+    current_span: f32,
 }
 
 impl FlyoutColumn {
@@ -132,7 +133,7 @@ impl FlyoutColumn {
             search_visible: false,
             search_query: String::new(),
             open_sub_path: None,
-            scroll_y: 0.0,
+            scroll_pos: 0.0,
             max_scroll: 0.0,
             col_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             header_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
@@ -143,9 +144,10 @@ impl FlyoutColumn {
             search_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             list_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             item_rects: Vec::new(),
-            natural_height: 160.0,
-            target_height: 160.0,
-            current_height: 160.0,
+            cross_size: 108.0,
+            natural_span: 160.0,
+            target_span: 160.0,
+            current_span: 160.0,
         }
     }
 
@@ -307,9 +309,9 @@ pub struct FlyoutWindow {
     item_press: Option<ItemPress>,
     drag_reorder: Option<DragReorder>,
 
-    // Smooth animation state
-    current_top_y: f32,
-    target_top_y: f32,
+    // Smooth animation state (main_pos = top_y for vertical, left_x for horizontal)
+    current_main_pos: f32,
+    target_main_pos: f32,
     alpha: f32,
     target_alpha: f32,
     hiding: bool,
@@ -379,8 +381,8 @@ impl FlyoutWindow {
             sub_hover_pending: None,
             item_press: None,
             drag_reorder: None,
-            current_top_y: 100.0,
-            target_top_y: 100.0,
+            current_main_pos: 100.0,
+            target_main_pos: 100.0,
             alpha: 0.0,
             target_alpha: 0.0,
             hiding: false,
@@ -411,11 +413,11 @@ impl FlyoutWindow {
         if (self.alpha - self.target_alpha).abs() > 0.015 {
             return true;
         }
-        if (self.current_top_y - self.target_top_y).abs() > 0.6 {
+        if (self.current_main_pos - self.target_main_pos).abs() > 0.6 {
             return true;
         }
         for col in &self.columns {
-            if (col.current_height - col.target_height).abs() > 0.6 {
+            if (col.current_span - col.target_span).abs() > 0.6 {
                 return true;
             }
         }
@@ -437,6 +439,8 @@ impl FlyoutWindow {
         config: &AppConfig,
     ) {
         let was_visible = self.visible && !self.hiding;
+        let orient_changed = self.edge.is_horizontal() != edge.is_horizontal();
+        let snap = !was_visible || orient_changed;
         self.edge = edge;
         self.dock_bounds = dock_bounds;
         self.anchor_rect = anchor_rect;
@@ -446,22 +450,24 @@ impl FlyoutWindow {
         self.sub_hover_pending = None;
         self.active_search_col = None;
 
-        let prev_height = self.columns.first().map(|c| c.current_height);
+        let prev_span = self.columns.first().map(|c| c.current_span);
         let mut main_col = FlyoutColumn::new(folder_path, folder_name, entries);
-        if was_visible {
-            if let Some(ph) = prev_height {
-                main_col.current_height = ph;
+        if was_visible && !orient_changed {
+            if let Some(ps) = prev_span {
+                main_col.current_span = ps;
             }
         }
         self.columns = vec![main_col];
-        self.recompute_layout(ctx, config, !was_visible);
+        self.recompute_layout(ctx, config, snap);
 
-        if !was_visible {
-            self.alpha = if pinned { 0.35 } else { 0.05 };
-            if let Some(c) = self.columns.first_mut() {
-                c.current_height = c.target_height;
+        if snap {
+            if !was_visible {
+                self.alpha = if pinned { 0.35 } else { 0.05 };
             }
-            self.current_top_y = self.target_top_y;
+            if let Some(c) = self.columns.first_mut() {
+                c.current_span = c.target_span;
+            }
+            self.current_main_pos = self.target_main_pos;
         }
         self.target_alpha = 1.0;
         self.visible = true;
@@ -546,28 +552,34 @@ impl FlyoutWindow {
         }
     }
 
-    fn begin_drag_from_press(&mut self, press: ItemPress, cur_y: f32) {
+    fn begin_drag_from_press(&mut self, press: ItemPress, cur_pos: f32) {
         self.item_press = None;
         self.sub_hover_pending = None;
-        let target_idx = self.compute_drop_slot(press.col_idx, cur_y);
+        let target_idx = self.compute_drop_slot(press.col_idx, cur_pos);
         self.drag_reorder = Some(DragReorder {
             col_idx: press.col_idx,
             src_idx: press.entry_idx,
             target_idx,
-            cur_y,
-            grab_offset_y: press.grab_offset_y,
+            cur_pos,
+            grab_offset: press.grab_offset,
         });
         unsafe {
             SetCapture(self.hwnd);
         }
     }
 
-    fn compute_drop_slot(&self, col_idx: usize, cur_y: f32) -> usize {
+    fn compute_drop_slot(&self, col_idx: usize, cur_pos: f32) -> usize {
         let Some(col) = self.columns.get(col_idx) else {
             return 0;
         };
+        let is_horiz = self.edge.is_horizontal();
         for (i, r) in col.item_rects.iter().enumerate() {
-            if cur_y < r.y + r.h * 0.5 {
+            let mid = if is_horiz {
+                r.x + r.w * 0.5
+            } else {
+                r.y + r.h * 0.5
+            };
+            if cur_pos < mid {
                 return i;
             }
         }
@@ -583,31 +595,41 @@ impl FlyoutWindow {
         let now = Instant::now();
         let dt = now.duration_since(self.last_anim_tick).as_secs_f32().clamp(0.001, 0.05);
         self.last_anim_tick = now;
+        let is_horiz = self.edge.is_horizontal();
 
         // Upgrade sustained long-press (>= 380ms) into drag-reorder mode automatically
         if let Some(press) = self.item_press.clone() {
             if press.can_reorder && press.since.elapsed().as_millis() >= 380 {
-                let cy = self.mouse_pos.map(|(_, y)| y).unwrap_or(press.start_y);
-                self.begin_drag_from_press(press, cy);
+                let cpos = if is_horiz {
+                    self.mouse_pos.map(|(x, _)| x).unwrap_or(press.start_x)
+                } else {
+                    self.mouse_pos.map(|(_, y)| y).unwrap_or(press.start_y)
+                };
+                self.begin_drag_from_press(press, cpos);
             }
         }
 
-        // Auto-scroll when dragging near top or bottom edge of the column viewport
+        // Auto-scroll when dragging near the start or end edge of the viewport
         if let Some(mut dr) = self.drag_reorder {
             if let Some(col) = self.columns.get_mut(dr.col_idx) {
                 let edge_zone = 30.0 * self.scale;
                 let lr = col.list_rect;
                 if col.max_scroll > 0.0 {
-                    if dr.cur_y < lr.y + edge_zone {
-                        let speed = 260.0 * self.scale * dt;
-                        col.scroll_y = (col.scroll_y - speed).max(0.0);
-                    } else if dr.cur_y > lr.y + lr.h - edge_zone {
-                        let speed = 260.0 * self.scale * dt;
-                        col.scroll_y = (col.scroll_y + speed).min(col.max_scroll);
+                    let speed = 260.0 * self.scale * dt;
+                    if is_horiz {
+                        if dr.cur_pos < lr.x + edge_zone {
+                            col.scroll_pos = (col.scroll_pos - speed).max(0.0);
+                        } else if dr.cur_pos > lr.x + lr.w - edge_zone {
+                            col.scroll_pos = (col.scroll_pos + speed).min(col.max_scroll);
+                        }
+                    } else if dr.cur_pos < lr.y + edge_zone {
+                        col.scroll_pos = (col.scroll_pos - speed).max(0.0);
+                    } else if dr.cur_pos > lr.y + lr.h - edge_zone {
+                        col.scroll_pos = (col.scroll_pos + speed).min(col.max_scroll);
                     }
                 }
             }
-            dr.target_idx = self.compute_drop_slot(dr.col_idx, dr.cur_y);
+            dr.target_idx = self.compute_drop_slot(dr.col_idx, dr.cur_pos);
             self.drag_reorder = Some(dr);
         }
 
@@ -619,15 +641,15 @@ impl FlyoutWindow {
             self.alpha = self.target_alpha;
         }
 
-        self.current_top_y += (self.target_top_y - self.current_top_y) * k_geom;
-        if (self.current_top_y - self.target_top_y).abs() < 0.5 {
-            self.current_top_y = self.target_top_y;
+        self.current_main_pos += (self.target_main_pos - self.current_main_pos) * k_geom;
+        if (self.current_main_pos - self.target_main_pos).abs() < 0.5 {
+            self.current_main_pos = self.target_main_pos;
         }
 
         for col in &mut self.columns {
-            col.current_height += (col.target_height - col.current_height) * k_geom;
-            if (col.current_height - col.target_height).abs() < 0.5 {
-                col.current_height = col.target_height;
+            col.current_span += (col.target_span - col.current_span) * k_geom;
+            if (col.current_span - col.target_span).abs() < 0.5 {
+                col.current_span = col.target_span;
             }
         }
 
@@ -669,7 +691,7 @@ impl FlyoutWindow {
         self.columns[parent_idx].open_sub_path = Some(entry.path.clone());
         let sub_entries = list_folder_entries(&entry.path, config);
         let mut sub_col = FlyoutColumn::new(entry.path, entry.name, sub_entries);
-        sub_col.current_height = self.columns[parent_idx].current_height;
+        sub_col.current_span = self.columns[parent_idx].current_span;
         self.columns.push(sub_col);
         self.recompute_layout(ctx, config, false);
     }
@@ -707,27 +729,144 @@ impl FlyoutWindow {
         }
     }
 
+    fn item_tile_width_dip(config: &AppConfig) -> f32 {
+        match config.item_size.as_str() {
+            "compact" => 78.0,
+            "large" => 96.0,
+            _ => 88.0,
+        }
+    }
+
     fn recompute_layout(&mut self, ctx: &RenderContext, config: &AppConfig, snap: bool) {
         self.scale = get_dpi_scale(self.hwnd);
         let s = self.scale;
         let wa = get_primary_display_metrics().work_area;
+        let shadow_pad = (14.0 * s).round();
+        let show_title = config.show_flyout_title;
+        let show_actions = config.show_flyout_actions;
+        let icon_px = (Self::item_icon_dip(config) * s).round();
+        let font_px = (12.0 * s).round();
+        let limit = config.flyout_max_visible_items.max(0) as usize;
+        let edge_gap = (config.flyout_offset_x as f32 * s).round() as i32;
+        let main_offset = config.flyout_offset_y as f32 * s;
+
+        if self.edge.is_horizontal() {
+            // Horizontal edge-hugging strip layout for Top / Bottom dock
+            let tile_w = (Self::item_tile_width_dip(config) * s).round();
+            let two_line_h = ctx.measure_text_height("一行\n二行", tile_w - 8.0 * s, font_px, 2);
+            let tile_pad_top = 8.0 * s;
+            let tile_pad_bot = 6.0 * s;
+            let tile_gap = 5.0 * s;
+            let tile_h = (tile_pad_top + icon_px + tile_gap + two_line_h + tile_pad_bot).ceil();
+            let list_pad_v = 8.0 * s;
+            let list_pad_h = 10.0 * s;
+            let item_gap = 4.0 * s;
+            let row_h = (tile_h + list_pad_v * 2.0).max(104.0 * s).ceil();
+            let row_gap = (8.0 * s).round();
+            let count = self.columns.len().max(1);
+            let total_rows_h = row_h + (count.saturating_sub(1) as f32) * (row_h + row_gap);
+            let canvas_w = wa.width;
+            let canvas_h = (total_rows_h + shadow_pad * 2.0).ceil() as i32;
+
+            let canvas_y = match self.edge {
+                DockEdge::Bottom => {
+                    (self.dock_bounds.y - canvas_h - edge_gap + shadow_pad as i32).max(wa.y)
+                }
+                DockEdge::Top => {
+                    (self.dock_bounds.y + self.dock_bounds.height + edge_gap - shadow_pad as i32)
+                        .min((wa.y + wa.height - canvas_h).max(wa.y))
+                }
+                _ => wa.y,
+            };
+
+            self.window_bounds = RectI {
+                x: wa.x,
+                y: canvas_y,
+                width: canvas_w,
+                height: canvas_h,
+            };
+
+            let available_w = (wa.width as f32 - 24.0 * s).max(160.0);
+            let mut max_row_w = 160.0 * s;
+            for col in self.columns.iter_mut() {
+                let header_w = if !show_title && !show_actions && !col.search_visible {
+                    0.0
+                } else {
+                    (116.0 * s).round()
+                };
+                let filtered = col.filtered_indices();
+                let (total_list_w, vis_list_w) = if filtered.is_empty() {
+                    let ew = 140.0 * s;
+                    (ew, ew)
+                } else {
+                    let n = filtered.len();
+                    let vis_n = if limit == 0 { n } else { n.min(limit) };
+                    let total = list_pad_h * 2.0
+                        + (n as f32) * tile_w
+                        + (n.saturating_sub(1) as f32) * item_gap;
+                    let vis = list_pad_h * 2.0
+                        + (vis_n as f32) * tile_w
+                        + (vis_n.saturating_sub(1) as f32) * item_gap;
+                    (total, vis)
+                };
+                let natural = (header_w + vis_list_w + 2.0 * s).ceil();
+                let w = natural.clamp(160.0 * s, available_w);
+                col.cross_size = row_h;
+                col.natural_span = natural;
+                col.target_span = w;
+                if snap {
+                    col.current_span = w;
+                }
+                let actual_list_viewport = (w - header_w).max(60.0);
+                col.max_scroll = (total_list_w - actual_list_viewport).max(0.0);
+                col.scroll_pos = col.scroll_pos.clamp(0.0, col.max_scroll);
+
+                if w > max_row_w {
+                    max_row_w = w;
+                }
+            }
+
+            let wa_w = wa.width as f32;
+            let mut left = match config.flyout_position.as_str() {
+                "top" => 14.0 * s + main_offset,
+                "bottom" => wa_w - max_row_w - 14.0 * s + main_offset,
+                "follow-dock" => {
+                    let dock_rel_x = (self.dock_bounds.x - wa.x) as f32;
+                    dock_rel_x + (self.dock_bounds.width as f32 - max_row_w) * 0.5 + main_offset
+                }
+                "follow" => {
+                    let anchor_rel_x = (self.anchor_rect.x - wa.x) as f32;
+                    anchor_rel_x + (self.anchor_rect.width as f32 - max_row_w) * 0.5 + main_offset
+                }
+                _ => (wa_w - max_row_w) * 0.5 + main_offset,
+            };
+            let min_x = 10.0 * s;
+            let max_x = (wa_w - max_row_w - 10.0 * s).max(min_x);
+            left = left.clamp(min_x, max_x);
+            self.target_main_pos = left;
+            if snap {
+                self.current_main_pos = left;
+            }
+            self.update_capsule_screen_rect();
+            return;
+        }
+
+        // Vertical column layout for Left / Right dock
         let col_w = (108.0 * s).round();
         let sub_w = (104.0 * s).round();
         let col_gap = (8.0 * s).round();
-        let shadow_pad = (14.0 * s).round();
 
         let count = self.columns.len().max(1);
         let total_cols_w = col_w + (count.saturating_sub(1) as f32) * (sub_w + col_gap);
         let canvas_w = (total_cols_w + shadow_pad * 2.0).ceil() as i32;
         let canvas_h = wa.height;
-        let ox = (config.flyout_offset_x as f32 * s).round() as i32;
 
         let canvas_x = match self.edge {
-            DockEdge::Right => (self.dock_bounds.x - canvas_w - ox + shadow_pad as i32).max(wa.x),
-            DockEdge::Left => (self.dock_bounds.x + self.dock_bounds.width + ox - shadow_pad as i32)
+            DockEdge::Right => (self.dock_bounds.x - canvas_w - edge_gap + shadow_pad as i32).max(wa.x),
+            DockEdge::Left => (self.dock_bounds.x + self.dock_bounds.width + edge_gap - shadow_pad as i32)
                 .min(wa.x + wa.width - canvas_w),
             _ => {
-                let cx = self.dock_bounds.x + (self.dock_bounds.width - canvas_w) / 2 + ox;
+                let cx = self.dock_bounds.x + (self.dock_bounds.width - canvas_w) / 2 + edge_gap;
                 cx.clamp(wa.x, (wa.x + wa.width - canvas_w).max(wa.x))
             }
         };
@@ -739,11 +878,6 @@ impl FlyoutWindow {
             height: canvas_h,
         };
 
-        let show_title = config.show_flyout_title;
-        let show_actions = config.show_flyout_actions;
-        let icon_px = (Self::item_icon_dip(config) * s).round();
-        let font_px = (12.0 * s).round();
-        let limit = config.flyout_max_visible_items.max(0) as usize;
         let available_h = (wa.height as f32 - 24.0 * s).max(120.0);
 
         let mut max_col_h = 110.0 * s;
@@ -801,14 +935,15 @@ impl FlyoutWindow {
             let vis_list_h = capped_y + list_pad_v;
             let natural = (header_h + search_h + vis_list_h + 2.0 * s).ceil();
             let h = natural.clamp(106.0 * s, available_h);
-            col.natural_height = natural;
-            col.target_height = h;
+            col.cross_size = cw;
+            col.natural_span = natural;
+            col.target_span = h;
             if snap {
-                col.current_height = h;
+                col.current_span = h;
             }
             let actual_list_viewport = (h - header_h - search_h).max(40.0);
             col.max_scroll = (total_list_h - actual_list_viewport).max(0.0);
-            col.scroll_y = col.scroll_y.clamp(0.0, col.max_scroll);
+            col.scroll_pos = col.scroll_pos.clamp(0.0, col.max_scroll);
 
             if h > max_col_h {
                 max_col_h = h;
@@ -816,27 +951,26 @@ impl FlyoutWindow {
         }
 
         // Vertical position of capsule inside full-height canvas
-        let oy = config.flyout_offset_y as f32 * s;
         let wa_h = wa.height as f32;
         let mut top = match config.flyout_position.as_str() {
-            "top" => 14.0 * s + oy,
-            "bottom" => wa_h - max_col_h - 14.0 * s + oy,
+            "top" => 14.0 * s + main_offset,
+            "bottom" => wa_h - max_col_h - 14.0 * s + main_offset,
             "follow-dock" => {
                 let dock_rel_y = (self.dock_bounds.y - wa.y) as f32;
-                dock_rel_y + (self.dock_bounds.height as f32 - max_col_h) * 0.5 + oy
+                dock_rel_y + (self.dock_bounds.height as f32 - max_col_h) * 0.5 + main_offset
             }
             "follow" => {
                 let anchor_rel_y = (self.anchor_rect.y - wa.y) as f32;
-                anchor_rel_y + (self.anchor_rect.height as f32 - max_col_h) * 0.5 + oy
+                anchor_rel_y + (self.anchor_rect.height as f32 - max_col_h) * 0.5 + main_offset
             }
-            _ => (wa_h - max_col_h) * 0.5 + oy,
+            _ => (wa_h - max_col_h) * 0.5 + main_offset,
         };
         let min_y = 10.0 * s;
         let max_y = (wa_h - max_col_h - 10.0 * s).max(min_y);
         top = top.clamp(min_y, max_y);
-        self.target_top_y = top;
+        self.target_main_pos = top;
         if snap {
-            self.current_top_y = top;
+            self.current_main_pos = top;
         }
         self.update_capsule_screen_rect();
     }
@@ -844,17 +978,31 @@ impl FlyoutWindow {
     fn update_capsule_screen_rect(&mut self) {
         let s = self.scale;
         let shadow_pad = (14.0 * s).round();
-        let max_h = self
-            .columns
-            .iter()
-            .map(|c| c.current_height)
-            .fold(106.0 * s, f32::max);
-        self.capsule_screen_rect = RectI {
-            x: self.window_bounds.x + shadow_pad as i32,
-            y: self.window_bounds.y + self.current_top_y.round() as i32,
-            width: (self.window_bounds.width - (shadow_pad as i32) * 2).max(80),
-            height: max_h.round() as i32,
-        };
+        if self.edge.is_horizontal() {
+            let max_w = self
+                .columns
+                .iter()
+                .map(|c| c.current_span)
+                .fold(160.0 * s, f32::max);
+            self.capsule_screen_rect = RectI {
+                x: self.window_bounds.x + self.current_main_pos.round() as i32,
+                y: self.window_bounds.y + shadow_pad as i32,
+                width: max_w.round() as i32,
+                height: (self.window_bounds.height - (shadow_pad as i32) * 2).max(80),
+            };
+        } else {
+            let max_h = self
+                .columns
+                .iter()
+                .map(|c| c.current_span)
+                .fold(106.0 * s, f32::max);
+            self.capsule_screen_rect = RectI {
+                x: self.window_bounds.x + shadow_pad as i32,
+                y: self.window_bounds.y + self.current_main_pos.round() as i32,
+                width: (self.window_bounds.width - (shadow_pad as i32) * 2).max(80),
+                height: max_h.round() as i32,
+            };
+        }
     }
 
     fn hide_all_acrylic(&mut self) {
@@ -901,12 +1049,530 @@ impl FlyoutWindow {
         if self.columns.is_empty() {
             return;
         }
-        let s = self.scale;
         let wb = self.window_bounds;
         if !self.surface.begin(wb.width, wb.height) {
             return;
         }
 
+        if self.edge.is_horizontal() {
+            self.render_frame_horizontal(ctx, icons, config);
+        } else {
+            self.render_frame_vertical(ctx, icons, config);
+        }
+
+        let master_alpha = (self.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        self.surface.end_and_present(self.hwnd, wb.x, wb.y, master_alpha);
+        self.sync_acrylic_backdrops(config.native_acrylic);
+    }
+
+    fn render_frame_horizontal(
+        &mut self,
+        ctx: &RenderContext,
+        icons: &mut IconService,
+        config: &AppConfig,
+    ) {
+        let s = self.scale;
+        let wb = self.window_bounds;
+        let row_gap = (8.0 * s).round();
+        let shadow_pad = (14.0 * s).round();
+        let show_title = config.show_flyout_title;
+        let show_actions = config.show_flyout_actions;
+        let icon_px = (Self::item_icon_dip(config) * s).round();
+        let tile_w = (Self::item_tile_width_dip(config) * s).round();
+        let font_px = (12.0 * s).round();
+        let accent = Color::from_hex(&config.accent_color, 1.0);
+        let accent_soft = Color::from_hex(&config.accent_color, 0.17);
+        let accent_border = Color::from_hex(&config.accent_color, 0.42);
+        let max_w = self
+            .columns
+            .iter()
+            .map(|c| c.current_span)
+            .fold(160.0 * s, f32::max);
+        let col_count = self.columns.len();
+
+        for ci in 0..col_count {
+            let ch = self.columns[ci].cross_size.max(104.0 * s);
+            let cw = self.columns[ci].current_span;
+            let cx = self.current_main_pos + (max_w - cw) * 0.5;
+            let cy = if self.edge == DockEdge::Bottom {
+                let mut y = wb.height as f32 - shadow_pad - ch;
+                for prev in 1..=ci {
+                    let prev_h = self.columns[prev - 1].cross_size.max(104.0 * s);
+                    y -= row_gap + prev_h;
+                }
+                y
+            } else {
+                let mut y = shadow_pad;
+                for prev in 0..ci {
+                    let prev_h = self.columns[prev].cross_size.max(104.0 * s);
+                    y += prev_h + row_gap;
+                }
+                y
+            };
+
+            let col_rect = RectF { x: cx, y: cy, w: cw, h: ch };
+            self.columns[ci].col_rect = col_rect;
+
+            // Glass capsule background
+            let capsule_radius = if config.native_acrylic { 8.0 * s } else { 20.0 * s };
+            self.surface.fill_glass_capsule(
+                cx,
+                cy,
+                cw,
+                ch,
+                capsule_radius,
+                config.opacity,
+                false,
+                &config.accent_color,
+                config.native_acrylic,
+            );
+
+            // Left sidebar header (title + action buttons + optional inline search box)
+            let search_vis = self.columns[ci].search_visible;
+            let has_header = show_title || show_actions || search_vis;
+            let mut inner_x = cx;
+            if has_header {
+                let header_w = (116.0 * s).round();
+                self.columns[ci].header_rect = RectF {
+                    x: cx,
+                    y: cy,
+                    w: header_w,
+                    h: ch,
+                };
+
+                // Compute total content height to vertically center inside left header
+                let mut stack_h = 0.0;
+                if show_title {
+                    stack_h += 18.0 * s;
+                }
+                if show_actions {
+                    if stack_h > 0.0 {
+                        stack_h += 4.0 * s;
+                    }
+                    stack_h += 24.0 * s;
+                }
+                if search_vis {
+                    if stack_h > 0.0 {
+                        stack_h += 6.0 * s;
+                    }
+                    stack_h += 26.0 * s;
+                }
+                let mut hy = cy + ((ch - stack_h) * 0.5).max(6.0 * s);
+
+                if show_title {
+                    self.surface.draw_text(
+                        ctx,
+                        &self.columns[ci].folder_name,
+                        cx + 6.0 * s,
+                        hy,
+                        header_w - 12.0 * s,
+                        18.0 * s,
+                        12.0 * s,
+                        Color::rgba(244, 244, 246, 0.96),
+                        true,
+                        true,
+                        true,
+                        false,
+                    );
+                    hy += 22.0 * s;
+                }
+
+                if show_actions {
+                    let btn_sz = 24.0 * s;
+                    let btn_gap = 2.0 * s;
+                    let n_btns = if ci == 0 { 4 } else { 2 };
+                    let row_w = (n_btns as f32) * btn_sz + ((n_btns - 1) as f32) * btn_gap;
+                    let mut bx = cx + (header_w - row_w) * 0.5;
+
+                    if ci == 0 {
+                        let r = RectF { x: bx, y: hy, w: btn_sz, h: btn_sz };
+                        self.columns[ci].btn_pin_rect = r;
+                        if self.pinned {
+                            self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 6.0 * s, accent_soft);
+                            self.surface.stroke_rounded_rect(r.x, r.y, r.w, r.h, 6.0 * s, accent_border, 1.0);
+                        } else if self.hover_hit == FlyoutHit::BtnPin {
+                            self.surface.fill_rounded_rect(r.x, r.y, r.w, r.h, 6.0 * s, Color::rgba(255, 255, 255, 0.09));
+                        }
+                        self.surface.draw_fluent_icon(
+                            ctx,
+                            "\u{E718}",
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                            12.5 * s,
+                            if self.pinned { accent } else { Color::rgba(161, 167, 181, 1.0) },
+                        );
+                        bx += btn_sz + btn_gap;
+                    } else {
+                        self.columns[ci].btn_pin_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    }
+
+                    // Search button
+                    let r_search = RectF { x: bx, y: hy, w: btn_sz, h: btn_sz };
+                    self.columns[ci].btn_search_rect = r_search;
+                    if self.columns[ci].search_visible {
+                        self.surface.fill_rounded_rect(r_search.x, r_search.y, r_search.w, r_search.h, 6.0 * s, accent_soft);
+                    } else if self.hover_hit == FlyoutHit::BtnSearch(ci) {
+                        self.surface.fill_rounded_rect(r_search.x, r_search.y, r_search.w, r_search.h, 6.0 * s, Color::rgba(255, 255, 255, 0.09));
+                    }
+                    self.surface.draw_fluent_icon(
+                        ctx,
+                        "\u{E721}",
+                        r_search.x,
+                        r_search.y,
+                        r_search.w,
+                        r_search.h,
+                        12.5 * s,
+                        if self.columns[ci].search_visible { accent } else { Color::rgba(161, 167, 181, 1.0) },
+                    );
+                    bx += btn_sz + btn_gap;
+
+                    // Explorer button
+                    let r_exp = RectF { x: bx, y: hy, w: btn_sz, h: btn_sz };
+                    self.columns[ci].btn_explorer_rect = r_exp;
+                    if self.hover_hit == FlyoutHit::BtnExplorer(ci) {
+                        self.surface.fill_rounded_rect(r_exp.x, r_exp.y, r_exp.w, r_exp.h, 6.0 * s, Color::rgba(255, 255, 255, 0.09));
+                    }
+                    self.surface.draw_fluent_icon(
+                        ctx,
+                        "\u{E8B7}",
+                        r_exp.x,
+                        r_exp.y,
+                        r_exp.w,
+                        r_exp.h,
+                        12.5 * s,
+                        Color::rgba(161, 167, 181, 1.0),
+                    );
+                    bx += btn_sz + btn_gap;
+
+                    if ci == 0 {
+                        let r_close = RectF { x: bx, y: hy, w: btn_sz, h: btn_sz };
+                        self.columns[ci].btn_close_rect = r_close;
+                        if self.hover_hit == FlyoutHit::BtnClose {
+                            self.surface.fill_rounded_rect(r_close.x, r_close.y, r_close.w, r_close.h, 6.0 * s, Color::rgba(255, 255, 255, 0.09));
+                        }
+                        self.surface.draw_fluent_icon(
+                            ctx,
+                            "\u{E711}",
+                            r_close.x,
+                            r_close.y,
+                            r_close.w,
+                            r_close.h,
+                            12.0 * s,
+                            Color::rgba(161, 167, 181, 1.0),
+                        );
+                    } else {
+                        self.columns[ci].btn_close_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    }
+                    hy += 30.0 * s;
+                } else {
+                    self.columns[ci].btn_pin_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    self.columns[ci].btn_search_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    self.columns[ci].btn_explorer_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    self.columns[ci].btn_close_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                }
+
+                if search_vis {
+                    let sr = RectF {
+                        x: cx + 6.0 * s,
+                        y: hy,
+                        w: header_w - 12.0 * s,
+                        h: 26.0 * s,
+                    };
+                    self.columns[ci].search_rect = sr;
+                    self.surface.fill_rounded_rect(sr.x, sr.y, sr.w, sr.h, 7.0 * s, Color::rgba(0, 0, 0, 0.34));
+                    self.surface.stroke_rounded_rect(
+                        sr.x,
+                        sr.y,
+                        sr.w,
+                        sr.h,
+                        7.0 * s,
+                        if self.active_search_col == Some(ci) {
+                            accent_border
+                        } else {
+                            Color::rgba(255, 255, 255, 0.12)
+                        },
+                        1.0,
+                    );
+                    let q_text = if self.columns[ci].search_query.is_empty() {
+                        "搜索..."
+                    } else {
+                        self.columns[ci].search_query.as_str()
+                    };
+                    let q_col = if self.columns[ci].search_query.is_empty() {
+                        Color::rgba(113, 119, 135, 1.0)
+                    } else {
+                        Color::rgba(244, 244, 246, 1.0)
+                    };
+                    self.surface.draw_text(
+                        ctx,
+                        q_text,
+                        sr.x + 7.0 * s,
+                        sr.y,
+                        sr.w - 14.0 * s,
+                        sr.h,
+                        11.5 * s,
+                        q_col,
+                        false,
+                        false,
+                        true,
+                        false,
+                    );
+                } else {
+                    self.columns[ci].search_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                }
+
+                inner_x = cx + header_w;
+                self.surface.draw_line(
+                    inner_x,
+                    cy + 8.0 * s,
+                    inner_x,
+                    cy + ch - 8.0 * s,
+                    Color::rgba(255, 255, 255, 0.07),
+                    1.0,
+                );
+            } else {
+                self.columns[ci].header_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                self.columns[ci].btn_pin_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                self.columns[ci].btn_search_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                self.columns[ci].btn_explorer_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                self.columns[ci].btn_close_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                self.columns[ci].search_rect = RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+            }
+
+            // Horizontal list viewport
+            let list_rect = RectF {
+                x: inner_x,
+                y: cy,
+                w: (cx + cw - inner_x).max(10.0),
+                h: ch,
+            };
+            self.columns[ci].list_rect = list_rect;
+            self.columns[ci].item_rects.clear();
+
+            self.surface.push_clip(list_rect.x, list_rect.y, list_rect.w, list_rect.h);
+            let filtered = self.columns[ci].filtered_indices();
+            if filtered.is_empty() {
+                let msg = if self.columns[ci].search_query.is_empty() {
+                    "空目录\n可拖入文件"
+                } else {
+                    "无匹配项"
+                };
+                self.surface.draw_text(
+                    ctx,
+                    msg,
+                    list_rect.x + 8.0 * s,
+                    list_rect.y,
+                    list_rect.w - 16.0 * s,
+                    list_rect.h,
+                    11.0 * s,
+                    Color::rgba(113, 119, 135, 1.0),
+                    false,
+                    true,
+                    true,
+                    true,
+                );
+            } else {
+                let list_pad_v = 8.0 * s;
+                let list_pad_h = 10.0 * s;
+                let item_gap = 4.0 * s;
+                let tile_pad_top = 8.0 * s;
+                let tile_gap = 5.0 * s;
+                let tile_h = (list_rect.h - list_pad_v * 2.0).max(64.0 * s);
+                let mut ix_cursor = list_rect.x + list_pad_h - self.columns[ci].scroll_pos;
+                let wave_mouse_x = self.mouse_pos.and_then(|(mx, my)| {
+                    if list_rect.contains(mx, my) {
+                        Some(mx)
+                    } else {
+                        None
+                    }
+                });
+                let wave_radius = 135.0 * s;
+                let dir_sign = if self.edge == DockEdge::Bottom { -1.0 } else { 1.0 };
+
+                for (fi, &ei) in filtered.iter().enumerate() {
+                    let entry = self.columns[ci].entries[ei].clone();
+                    let th = ctx.measure_text_height(&entry.name, tile_w - 8.0 * s, font_px, 2);
+                    let tile_rect = RectF {
+                        x: ix_cursor,
+                        y: list_rect.y + list_pad_v,
+                        w: tile_w,
+                        h: tile_h,
+                    };
+                    self.columns[ci].item_rects.push(tile_rect);
+
+                    if tile_rect.x + tile_rect.w >= list_rect.x && tile_rect.x <= list_rect.x + list_rect.w {
+                        let is_hover = self.hover_hit == FlyoutHit::Item(ci, fi);
+                        let is_sub_open = self.columns[ci].open_sub_path.as_deref() == Some(entry.path.as_str());
+                        let is_drag_src = self
+                            .drag_reorder
+                            .map(|dr| dr.col_idx == ci && dr.src_idx == ei)
+                            .unwrap_or(false);
+
+                        if is_drag_src {
+                            self.surface.fill_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::rgba(255, 255, 255, 0.04),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::from_hex(&config.accent_color, 0.35),
+                                1.0,
+                            );
+                        } else if is_sub_open {
+                            self.surface.fill_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, accent_soft);
+                            self.surface.stroke_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, accent_border, 1.0);
+                        } else if is_hover && self.drag_reorder.is_none() {
+                            self.surface.fill_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, Color::rgba(255, 255, 255, 0.085));
+                            self.surface.stroke_rounded_rect(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h, 12.0 * s, Color::rgba(255, 255, 255, 0.09), 1.0);
+                        }
+
+                        // macOS Dock magnification wave along horizontal axis
+                        let (scale_mul, pop_y) = if self.drag_reorder.is_some() {
+                            (1.0, 0.0)
+                        } else if let Some(mx) = wave_mouse_x {
+                            let center_x = tile_rect.x + tile_rect.w * 0.5;
+                            let dist = (mx - center_x).abs();
+                            if dist < wave_radius {
+                                let t = 0.5 * (1.0 + (std::f32::consts::PI * dist / wave_radius).cos());
+                                (1.0 + 0.34 * t, dir_sign * 4.0 * s * t)
+                            } else {
+                                (1.0, 0.0)
+                            }
+                        } else {
+                            (1.0, 0.0)
+                        };
+
+                        let item_opacity = if is_drag_src { 0.25 } else { 1.0 };
+                        let dw = icon_px * scale_mul;
+                        let dh = icon_px * scale_mul;
+                        let ix = tile_rect.x + (tile_rect.w - dw) * 0.5;
+                        let icon_base_y = tile_rect.y + tile_pad_top;
+                        let icon_y = icon_base_y + (icon_px - dh) * 0.5 + pop_y;
+
+                        let img = icons.get_or_request_shell_icon(&entry.path, entry.mtime_ms, entry.is_dir);
+                        self.surface.draw_bgra(&img, ix, icon_y, dw, dh, item_opacity);
+
+                        self.surface.draw_text(
+                            ctx,
+                            &entry.name,
+                            tile_rect.x + 2.0 * s,
+                            icon_base_y + icon_px + tile_gap,
+                            tile_rect.w - 4.0 * s,
+                            th + 2.0 * s,
+                            font_px,
+                            Color::rgba(244, 244, 246, 0.95 * item_opacity),
+                            false,
+                            true,
+                            false,
+                            true,
+                        );
+                    }
+
+                    ix_cursor += tile_w + item_gap;
+                }
+
+                // Draw vertical insertion indicator line & floating dragged tile preview
+                if let Some(dr) = self.drag_reorder {
+                    if dr.col_idx == ci && !self.columns[ci].item_rects.is_empty() {
+                        let rects = &self.columns[ci].item_rects;
+                        let line_x = if dr.target_idx == 0 {
+                            rects[0].x - item_gap * 0.5
+                        } else if dr.target_idx >= rects.len() {
+                            let last = rects[rects.len() - 1];
+                            last.x + last.w + item_gap * 0.5
+                        } else {
+                            rects[dr.target_idx].x - item_gap * 0.5
+                        };
+                        let ly1 = cy + 10.0 * s;
+                        let ly2 = cy + ch - 10.0 * s;
+                        self.surface.draw_line(line_x, ly1, line_x, ly2, accent, 2.5 * s);
+                        let dot_r = 3.5 * s;
+                        self.surface.fill_rounded_rect(line_x - dot_r, ly1 - dot_r, dot_r * 2.0, dot_r * 2.0, dot_r, accent);
+                        self.surface.fill_rounded_rect(line_x - dot_r, ly2 - dot_r, dot_r * 2.0, dot_r * 2.0, dot_r, accent);
+
+                        if let Some(entry) = self.columns[ci].entries.get(dr.src_idx).cloned() {
+                            let th = ctx.measure_text_height(&entry.name, tile_w - 8.0 * s, font_px, 2);
+                            let card_w = tile_w;
+                            let card_h = tile_h;
+                            let card_y = list_rect.y + list_pad_v;
+                            let card_x = (dr.cur_pos - dr.grab_offset)
+                                .clamp(
+                                    list_rect.x + 2.0 * s,
+                                    (list_rect.x + list_rect.w - card_w - 2.0 * s).max(list_rect.x + 2.0 * s),
+                                );
+
+                            self.surface.fill_rounded_rect(
+                                card_x - 2.0 * s,
+                                card_y + 3.0 * s,
+                                card_w + 4.0 * s,
+                                card_h + 2.0 * s,
+                                14.0 * s,
+                                Color::rgba(0, 0, 0, 0.36),
+                            );
+                            self.surface.fill_rounded_rect(
+                                card_x,
+                                card_y,
+                                card_w,
+                                card_h,
+                                12.0 * s,
+                                Color::rgba(32, 36, 46, 0.94),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                card_x,
+                                card_y,
+                                card_w,
+                                card_h,
+                                12.0 * s,
+                                accent,
+                                1.4 * s,
+                            );
+                            let dw = icon_px * 1.06;
+                            let dh = icon_px * 1.06;
+                            let ix = card_x + (card_w - dw) * 0.5;
+                            let icon_base_y = card_y + tile_pad_top;
+                            let icon_y = icon_base_y + (icon_px - dh) * 0.5;
+                            let img = icons.get_or_request_shell_icon(&entry.path, entry.mtime_ms, entry.is_dir);
+                            self.surface.draw_bgra(&img, ix, icon_y, dw, dh, 1.0);
+                            self.surface.draw_text(
+                                ctx,
+                                &entry.name,
+                                card_x + 2.0 * s,
+                                icon_base_y + icon_px + tile_gap,
+                                card_w - 4.0 * s,
+                                th + 2.0 * s,
+                                font_px,
+                                Color::rgba(255, 255, 255, 1.0),
+                                false,
+                                true,
+                                false,
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+            self.surface.pop_clip();
+        }
+    }
+
+    fn render_frame_vertical(
+        &mut self,
+        ctx: &RenderContext,
+        icons: &mut IconService,
+        config: &AppConfig,
+    ) {
+        let s = self.scale;
+        let wb = self.window_bounds;
         let col_w = (108.0 * s).round();
         let sub_w = (104.0 * s).round();
         let col_gap = (8.0 * s).round();
@@ -921,7 +1587,7 @@ impl FlyoutWindow {
         let max_h = self
             .columns
             .iter()
-            .map(|c| c.current_height)
+            .map(|c| c.current_span)
             .fold(106.0 * s, f32::max);
         let col_count = self.columns.len();
 
@@ -941,8 +1607,8 @@ impl FlyoutWindow {
                 x
             };
 
-            let ch = self.columns[ci].current_height;
-            let cy = self.current_top_y + (max_h - ch) * 0.5;
+            let ch = self.columns[ci].current_span;
+            let cy = self.current_main_pos + (max_h - ch) * 0.5;
             let col_rect = RectF { x: cx, y: cy, w: cw, h: ch };
             self.columns[ci].col_rect = col_rect;
 
@@ -1193,7 +1859,7 @@ impl FlyoutWindow {
                 let tile_pad_top = 8.0 * s;
                 let tile_pad_bot = 6.0 * s;
                 let tile_gap = 5.0 * s;
-                let mut iy = list_rect.y + list_pad_v - self.columns[ci].scroll_y;
+                let mut iy = list_rect.y + list_pad_v - self.columns[ci].scroll_pos;
                 let wave_mouse_y = self.mouse_pos.and_then(|(mx, my)| {
                     if list_rect.contains(mx, my) {
                         Some(my)
@@ -1319,7 +1985,7 @@ impl FlyoutWindow {
                             let card_h = (tile_pad_top + icon_px + tile_gap + th + tile_pad_bot).ceil();
                             let card_w = cw - 10.0 * s;
                             let card_x = cx + 5.0 * s;
-                            let card_y = (dr.cur_y - dr.grab_offset_y)
+                            let card_y = (dr.cur_pos - dr.grab_offset)
                                 .clamp(list_rect.y + 2.0 * s, (list_rect.y + list_rect.h - card_h - 2.0 * s).max(list_rect.y + 2.0 * s));
 
                             self.surface.fill_rounded_rect(
@@ -1374,10 +2040,6 @@ impl FlyoutWindow {
             }
             self.surface.pop_clip();
         }
-
-        let master_alpha = (self.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.surface.end_and_present(self.hwnd, wb.x, wb.y, master_alpha);
-        self.sync_acrylic_backdrops(config.native_acrylic);
     }
 
     pub fn contains_screen_point(&self, sx: i32, sy: i32, pad: i32) -> bool {
@@ -1417,8 +2079,17 @@ impl FlyoutWindow {
                 return FlyoutHit::SearchBox(ci);
             }
             if col.list_rect.contains(px, py) {
+                let is_horiz = self.edge.is_horizontal();
                 for (fi, r) in col.item_rects.iter().enumerate() {
-                    if px >= col.col_rect.x
+                    if is_horiz {
+                        if py >= col.col_rect.y
+                            && py <= col.col_rect.y + col.col_rect.h
+                            && px >= r.x - half_gap
+                            && px <= r.x + r.w + half_gap
+                        {
+                            return FlyoutHit::Item(ci, fi);
+                        }
+                    } else if px >= col.col_rect.x
                         && px <= col.col_rect.x + col.col_rect.w
                         && py >= r.y - half_gap
                         && py <= r.y + r.h + half_gap
@@ -1511,10 +2182,17 @@ impl FlyoutWindow {
                         let filtered = col.filtered_indices();
                         if let Some(&ei) = filtered.get(fi) {
                             let can_reorder = col.search_query.trim().is_empty();
-                            let grab_offset_y = col
+                            let is_horiz = self.edge.is_horizontal();
+                            let grab_offset = col
                                 .item_rects
                                 .get(fi)
-                                .map(|r| (y - r.y).clamp(4.0, r.h - 4.0))
+                                .map(|r| {
+                                    if is_horiz {
+                                        (x - r.x).clamp(4.0, r.w - 4.0)
+                                    } else {
+                                        (y - r.y).clamp(4.0, r.h - 4.0)
+                                    }
+                                })
                                 .unwrap_or(20.0);
                             self.item_press = Some(ItemPress {
                                 col_idx: ci,
@@ -1523,7 +2201,7 @@ impl FlyoutWindow {
                                 can_reorder,
                                 start_x: x,
                                 start_y: y,
-                                grab_offset_y,
+                                grab_offset,
                                 since: Instant::now(),
                             });
                             self.last_anim_tick = Instant::now();
@@ -1553,11 +2231,17 @@ impl FlyoutWindow {
                 }
                 self.pending_events.push(FlyoutEvent::Activity);
 
+                let is_horiz = self.edge.is_horizontal();
                 if let Some(mut dr) = self.drag_reorder {
-                    // Pulling horizontally outside the column capsule hands off seamlessly to native Windows OLE drag-drop!
+                    // Pulling orthogonally outside the capsule hands off seamlessly to native Windows OLE drag-drop!
                     if let Some(col) = self.columns.get(dr.col_idx) {
                         let margin = 14.0 * self.scale;
-                        if x < col.col_rect.x - margin || x > col.col_rect.x + col.col_rect.w + margin {
+                        let pulled_out = if is_horiz {
+                            y < col.col_rect.y - margin || y > col.col_rect.y + col.col_rect.h + margin
+                        } else {
+                            x < col.col_rect.x - margin || x > col.col_rect.x + col.col_rect.w + margin
+                        };
+                        if pulled_out {
                             if let Some(entry) = col.entries.get(dr.src_idx) {
                                 let path = entry.path.clone();
                                 self.cancel_drag_reorder();
@@ -1566,8 +2250,8 @@ impl FlyoutWindow {
                             }
                         }
                     }
-                    dr.cur_y = y;
-                    dr.target_idx = self.compute_drop_slot(dr.col_idx, y);
+                    dr.cur_pos = if is_horiz { x } else { y };
+                    dr.target_idx = self.compute_drop_slot(dr.col_idx, dr.cur_pos);
                     self.drag_reorder = Some(dr);
                     return Some((LRESULT(0), true));
                 }
@@ -1576,8 +2260,13 @@ impl FlyoutWindow {
                     let dx = (x - press.start_x).abs();
                     let dy = (y - press.start_y).abs();
                     let elapsed = press.since.elapsed().as_millis();
-                    // Horizontal pull-out initiates native file drag-out
-                    if dx >= 24.0 * self.scale && dx > dy * 1.4 && elapsed >= 120 {
+                    // Orthogonal pull-out initiates native file drag-out
+                    let pull_out_gesture = if is_horiz {
+                        dy >= 24.0 * self.scale && dy > dx * 1.4 && elapsed >= 120
+                    } else {
+                        dx >= 24.0 * self.scale && dx > dy * 1.4 && elapsed >= 120
+                    };
+                    if pull_out_gesture {
                         let path = press.entry_path.clone();
                         self.item_press = None;
                         self.pending_events.push(FlyoutEvent::StartExternalDrag { path });
@@ -1585,7 +2274,7 @@ impl FlyoutWindow {
                     }
                     let dist = (dx * dx + dy * dy).sqrt();
                     if press.can_reorder && dist >= 10.0 * self.scale && elapsed >= 180 {
-                        self.begin_drag_from_press(press, y);
+                        self.begin_drag_from_press(press, if is_horiz { x } else { y });
                         return Some((LRESULT(0), true));
                     }
                 }
@@ -1712,7 +2401,7 @@ impl FlyoutWindow {
                 if let Some((mx, my)) = self.mouse_pos {
                     for col in &mut self.columns {
                         if col.col_rect.contains(mx, my) && col.max_scroll > 0.0 {
-                            col.scroll_y = (col.scroll_y - delta * 0.45).clamp(0.0, col.max_scroll);
+                            col.scroll_pos = (col.scroll_pos - delta * 0.45).clamp(0.0, col.max_scroll);
                             return Some((LRESULT(0), true));
                         }
                     }

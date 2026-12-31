@@ -705,7 +705,7 @@ impl DockWindow {
                     let pill_l = 18.0 * s;
                     if !is_horiz {
                         let px = if self.edge == DockEdge::Right {
-                            r.x + r.w
+                            (r.x + r.w).min(w - pill_t)
                         } else {
                             (r.x - pill_t).max(0.0)
                         };
@@ -718,9 +718,14 @@ impl DockWindow {
                             accent,
                         );
                     } else {
+                        let py = if self.edge == DockEdge::Top {
+                            (r.y - pill_t).max(0.0)
+                        } else {
+                            (r.y + r.h).min(h - pill_t)
+                        };
                         self.surface.fill_rounded_rect(
                             r.x + (r.w - pill_l) * 0.5,
-                            r.y + r.h - pill_t,
+                            py,
                             pill_l,
                             pill_t,
                             pill_t * 0.5,

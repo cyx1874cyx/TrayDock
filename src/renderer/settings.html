@@ -205,8 +205,8 @@
           <div class="md-card">
             <div class="md-list-row">
               <div class="md-row-text">
-                <div class="md-row-title">显示顶部文件夹名称</div>
-                <div class="md-row-desc">关闭后隐藏竖条顶部的目录标题文字</div>
+                <div class="md-row-title">显示文件夹名称</div>
+                <div class="md-row-desc">关闭后隐藏二级菜单中的目录标题文字</div>
               </div>
               <label class="md-switch">
                 <input type="checkbox" id="chk-show-flyout-title" />
@@ -216,7 +216,7 @@
 
             <div class="md-list-row">
               <div class="md-row-text">
-                <div class="md-row-title">显示顶部四个操作按钮</div>
+                <div class="md-row-title">显示四个操作按钮</div>
                 <div class="md-row-desc">显示固定、搜索、打开目录和关闭按钮</div>
               </div>
               <label class="md-switch">
@@ -228,10 +228,10 @@
             <div class="md-list-row">
               <div class="md-row-text">
                 <div class="md-row-title">二级菜单同时显示的图标个数</div>
-                <div class="md-row-desc">超出个数时可滚轮平滑滚动，设为“自动”则按屏幕高度展开</div>
+                <div class="md-row-desc">超出个数时可滚轮平滑滚动，设为“自动”则按屏幕尺寸展开</div>
               </div>
               <select id="sel-flyout-max-items" class="md-select">
-                <option value="0">自动适配屏幕高度</option>
+                <option value="0">自动适配屏幕尺寸</option>
                 <option value="4">最多 4 个</option>
                 <option value="5">最多 5 个</option>
                 <option value="6">最多 6 个</option>
@@ -247,21 +247,21 @@
             <div class="md-list-row">
               <div class="md-row-text">
                 <div class="md-row-title">二级菜单基准位置</div>
-                <div class="md-row-desc">默认固定居中，也可跟随收纳条上下偏移或跟随当前图标</div>
+                <div class="md-row-desc">默认固定居中，也可跟随收纳条或当前图标移动（自动适配横竖方向）</div>
               </div>
               <select id="sel-flyout-pos" class="md-select">
                 <option value="center">固定居中（默认）</option>
                 <option value="follow-dock">跟随收纳条偏移（随收纳条中心移动）</option>
-                <option value="top">固定靠上</option>
-                <option value="bottom">固定靠下</option>
+                <option value="top">固定靠上 / 靠左</option>
+                <option value="bottom">固定靠下 / 靠右</option>
                 <option value="follow">跟随当前悬停图标</option>
               </select>
             </div>
 
             <div class="md-list-row">
               <div class="md-row-text">
-                <div class="md-row-title">垂直中心偏移（Y 轴）</div>
-                <div class="md-row-desc">负值向上微调、正值向下微调</div>
+                <div class="md-row-title">沿任务栏方向偏移</div>
+                <div class="md-row-desc">竖向任务栏时上下微调，横向任务栏时左右微调</div>
               </div>
               <div class="md-slider-group">
                 <span class="md-value-chip"><span id="flyout-oy-val">0</span> px</span>
@@ -272,8 +272,8 @@
 
             <div class="md-list-row">
               <div class="md-row-text">
-                <div class="md-row-title">水平间距偏移（X 轴）</div>
-                <div class="md-row-desc">调整二级竖条距离任务栏的间距</div>
+                <div class="md-row-title">距离任务栏间距</div>
+                <div class="md-row-desc">调整二级菜单与任务栏之间的贴边间距</div>
               </div>
               <div class="md-slider-group">
                 <span class="md-value-chip"><span id="flyout-ox-val">0</span> px</span>
@@ -333,7 +333,7 @@
             <div class="md-list-row">
               <div class="md-row-text">
                 <div class="md-row-title">二级菜单图标密度</div>
-                <div class="md-row-desc">控制弹出竖条中每个软件大图标的尺寸</div>
+                <div class="md-row-desc">控制二级菜单中每个软件大图标的尺寸</div>
               </div>
               <select id="sel-item-size" class="md-select">
                 <option value="compact">紧凑（38px）</option>
@@ -403,7 +403,7 @@
             <div class="md-list-row">
               <div class="md-row-text">
                 <div class="md-row-title">点击启动后自动收起菜单</div>
-                <div class="md-row-desc">打开应用或文件后自动隐藏二级竖条</div>
+                <div class="md-row-desc">打开应用或文件后自动隐藏二级菜单</div>
               </div>
               <label class="md-switch">
                 <input type="checkbox" id="chk-close-after-launch" />
