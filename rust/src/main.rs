@@ -55,11 +55,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, IsWindow, KillTimer, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, GWLP_USERDATA, MSG, MSGFLT_ALLOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -73,11 +73,13 @@ pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 8;
 pub const WM_SETTINGS_RESIZED: u32 = WM_APP + 9;
 pub const WM_DOCK_DIRTY: u32 = WM_APP + 10;
 pub const WM_FILES_MOVED: u32 = WM_APP + 11;
+pub const WM_ACTIVATE_INSTANCE: u32 = WM_APP + 12;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_HOVER_OPEN: usize = 2;
 const TIMER_HOVER_CLOSE: usize = 3;
 const TIMER_PINNED_IDLE: usize = 4;
+const TIMER_WATCHDOG: usize = 5;
 
 const PINNED_IDLE_MS: u32 = 15_000;
 
@@ -139,7 +141,13 @@ impl AppController {
 
         let tb_msg = unsafe {
             let name = wide_null("TaskbarCreated");
-            RegisterWindowMessageW(PCWSTR(name.as_ptr()))
+            let m = RegisterWindowMessageW(PCWSTR(name.as_ptr()));
+            if m != 0 {
+                let _ = ChangeWindowMessageFilterEx(msg_hwnd, m, MSGFLT_ALLOW, None);
+            }
+            let _ = ChangeWindowMessageFilterEx(msg_hwnd, WM_ACTIVATE_INSTANCE, MSGFLT_ALLOW, None);
+            SetTimer(msg_hwnd, TIMER_WATCHDOG, 2500, None);
+            m
         };
 
         let mut app = Box::new(Self {
@@ -832,17 +840,29 @@ impl AppController {
         }
     }
 
+    fn ensure_dock_alive(&mut self) -> bool {
+        let dock_alive = unsafe { IsWindow(self.dock.hwnd).as_bool() };
+        if !dock_alive {
+            if let Ok(new_dock) = DockWindow::create(&self.ctx, &self.config_store.data) {
+                self.dock = new_dock;
+                self.dock.set_folders(self.folders.clone());
+                hooks::set_watched_dock(self.dock.hwnd);
+                self.dock.sync_parent(&self.config_store.data);
+                self.dock
+                    .relayout_and_render(&self.ctx, &mut self.icons, &self.config_store.data);
+                if self.dock.visible {
+                    self.dock.show();
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         if self.wm_taskbar_created != 0 && msg == self.wm_taskbar_created {
             self.tray.add_to_shell();
-            let dock_alive = unsafe { IsWindow(self.dock.hwnd).as_bool() };
-            if !dock_alive {
-                if let Ok(new_dock) = DockWindow::create(&self.ctx, &self.config_store.data) {
-                    self.dock = new_dock;
-                    self.dock.set_folders(self.folders.clone());
-                    hooks::set_watched_dock(self.dock.hwnd);
-                }
-            }
+            self.ensure_dock_alive();
             self.dock.sync_parent(&self.config_store.data);
             self.dock
                 .relayout_and_render(&self.ctx, &mut self.icons, &self.config_store.data);
@@ -852,6 +872,16 @@ impl AppController {
             return true;
         }
         match msg {
+            WM_ACTIVATE_INSTANCE => {
+                self.tray.add_to_shell();
+                self.ensure_dock_alive();
+                self.dock.sync_parent(&self.config_store.data);
+                self.dock
+                    .relayout_and_render(&self.ctx, &mut self.icons, &self.config_store.data);
+                self.dock.show();
+                self.open_settings(None);
+                return true;
+            }
             WM_TRAY_CALLBACK => {
                 let ev = lparam.0 as u32;
                 if ev == WM_RBUTTONUP {
@@ -881,6 +911,8 @@ impl AppController {
                         _ => {}
                     }
                 } else if ev == WM_LBUTTONUP {
+                    self.ensure_dock_alive();
+                    self.dock.sync_parent(&self.config_store.data);
                     self.dock.relayout_and_render(
                         &self.ctx,
                         &mut self.icons,
@@ -960,6 +992,7 @@ impl AppController {
                 return true;
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                self.ensure_dock_alive();
                 self.refresh_folders_and_ui();
                 return true;
             }
@@ -1025,6 +1058,11 @@ impl AppController {
                             self.hide_flyout();
                         }
                     }
+                    TIMER_WATCHDOG => {
+                        if self.ensure_dock_alive() {
+                            self.tray.add_to_shell();
+                        }
+                    }
                     _ => {}
                 }
                 return true;
@@ -1040,6 +1078,12 @@ fn main() {
         let mutex_name = wide_null("Local\\TrayDock_Rust_SingleInstance_Mutex");
         let _mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            let cls = wide_null("TrayDockMsgHost");
+            if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                if !existing.0.is_null() {
+                    let _ = PostMessageW(existing, WM_ACTIVATE_INSTANCE, WPARAM(0), LPARAM(0));
+                }
+            }
             return;
         }
         let _ = OleInitialize(None);
