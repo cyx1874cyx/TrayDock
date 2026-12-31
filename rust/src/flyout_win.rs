@@ -611,19 +611,6 @@ impl FlyoutWindow {
             self.drag_reorder = Some(dr);
         }
 
-        // Check pending sub-column hover trigger
-        if let Some((col_idx, item_opt, since)) = self.sub_hover_pending {
-            let delay_ms = if item_opt.is_some() { 150 } else { 180 };
-            if since.elapsed().as_millis() >= delay_ms {
-                self.sub_hover_pending = None;
-                if let Some(entry_idx) = item_opt {
-                    self.open_sub_column(col_idx, entry_idx, ctx, config);
-                } else {
-                    self.close_sub_columns_after(col_idx, ctx, config);
-                }
-            }
-        }
-
         let k_alpha = 1.0 - (-dt * if self.hiding { 22.0 } else { 18.0 }).exp();
         let k_geom = 1.0 - (-dt * 15.0).exp();
 
@@ -1289,15 +1276,6 @@ impl FlyoutWindow {
                         let img = icons.get_or_request_shell_icon(&entry.path, entry.mtime_ms, entry.is_dir);
                         self.surface.draw_bgra(&img, ix, icon_y, dw, dh, item_opacity);
 
-                        if entry.is_dir {
-                            let bsz = 15.0 * s;
-                            let bx = ix + dw - bsz + 2.0 * s;
-                            let by = icon_y + dh - bsz + 2.0 * s;
-                            self.surface.fill_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(20, 22, 30, 0.94 * item_opacity));
-                            self.surface.stroke_rounded_rect(bx, by, bsz, bsz, bsz * 0.5, Color::rgba(255, 255, 255, 0.2 * item_opacity), 1.0);
-                            self.surface.draw_fluent_icon(ctx, "\u{E76C}", bx, by, bsz, bsz, 8.0 * s, Color::from_hex(&config.accent_color, item_opacity));
-                        }
-
                         self.surface.draw_text(
                             ctx,
                             &entry.name,
@@ -1615,18 +1593,6 @@ impl FlyoutWindow {
                 let hit = self.hit_test(x, y);
                 if hit != self.hover_hit {
                     self.hover_hit = hit;
-                    if let FlyoutHit::Item(ci, fi) = hit {
-                        if let Some(col) = self.columns.get(ci) {
-                            let filtered = col.filtered_indices();
-                            if let Some(&ei) = filtered.get(fi) {
-                                if col.entries[ei].is_dir {
-                                    self.sub_hover_pending = Some((ci, Some(ei), Instant::now()));
-                                } else {
-                                    self.sub_hover_pending = Some((ci, None, Instant::now()));
-                                }
-                            }
-                        }
-                    }
                 }
                 return Some((LRESULT(0), true));
             }
