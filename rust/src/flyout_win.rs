@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::drop_target::{effect_move, register_drop_target, revoke_drop_target, DropTargetCallback};
 use crate::fs_service::{list_folder_entries, wide_null, FolderEntry};
 use crate::icon_service::IconService;
 use crate::render::{Color, LayeredSurface, RenderContext};
@@ -7,7 +8,7 @@ use crate::taskbar::{
 };
 use std::time::Instant;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -19,16 +20,16 @@ use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
 };
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetWindowLongPtrW, LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_TOPALIGN, WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, LoadCursorW, RegisterClassExW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR, MF_STRING,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const CMD_ITEM_OPEN: u32 = 4201;
@@ -298,6 +299,8 @@ pub struct FlyoutWindow {
 
     columns: Vec<FlyoutColumn>,
     hover_hit: FlyoutHit,
+    drop_hover_item: Option<(usize, usize)>, // (col_idx, entry_idx) when dragging over a subfolder
+    drop_hover_col: Option<usize>,
     active_search_col: Option<usize>,
     mouse_inside: bool,
     mouse_pos: Option<(f32, f32)>,
@@ -357,9 +360,6 @@ impl FlyoutWindow {
         };
 
         harden_overlay_window(hwnd, false);
-        unsafe {
-            DragAcceptFiles(hwnd, true);
-        }
 
         let scale = get_dpi_scale(hwnd);
         let mut flyout = Box::new(Self {
@@ -375,6 +375,8 @@ impl FlyoutWindow {
             active_root_path: None,
             columns: Vec::new(),
             hover_hit: FlyoutHit::None,
+            drop_hover_item: None,
+            drop_hover_col: None,
             active_search_col: None,
             mouse_inside: false,
             mouse_pos: None,
@@ -396,6 +398,7 @@ impl FlyoutWindow {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         }
+        register_drop_target(hwnd, Box::new(FlyoutDropCb { hwnd }));
         Ok(flyout)
     }
 
@@ -1114,6 +1117,7 @@ impl FlyoutWindow {
 
             // Glass capsule background (clip shadow on the taskbar-facing side so it never bleeds onto the taskbar)
             let capsule_radius = if config.native_acrylic { 8.0 * s } else { 20.0 * s };
+            let col_drop_active = self.drop_hover_col == Some(ci) && self.drop_hover_item.is_none();
             if self.edge == DockEdge::Bottom {
                 self.surface.push_clip(0.0, 0.0, wb.width as f32, cy + ch + 1.0 * s);
             } else {
@@ -1126,7 +1130,7 @@ impl FlyoutWindow {
                 ch,
                 capsule_radius,
                 config.opacity,
-                false,
+                col_drop_active,
                 &config.accent_color,
                 config.native_acrylic,
             );
@@ -1409,13 +1413,32 @@ impl FlyoutWindow {
 
                     if tile_rect.x + tile_rect.w >= list_rect.x && tile_rect.x <= list_rect.x + list_rect.w {
                         let is_hover = self.hover_hit == FlyoutHit::Item(ci, fi);
+                        let is_drop_item = self.drop_hover_item == Some((ci, ei));
                         let is_sub_open = self.columns[ci].open_sub_path.as_deref() == Some(entry.path.as_str());
                         let is_drag_src = self
                             .drag_reorder
                             .map(|dr| dr.col_idx == ci && dr.src_idx == ei)
                             .unwrap_or(false);
 
-                        if is_drag_src {
+                        if is_drop_item {
+                            self.surface.fill_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::from_hex(&config.accent_color, 0.28),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                accent,
+                                1.6 * s,
+                            );
+                        } else if is_drag_src {
                             self.surface.fill_rounded_rect(
                                 tile_rect.x,
                                 tile_rect.y,
@@ -1619,6 +1642,7 @@ impl FlyoutWindow {
 
             // Glass capsule background
             let capsule_radius = if config.native_acrylic { 8.0 * s } else { 20.0 * s };
+            let col_drop_active = self.drop_hover_col == Some(ci) && self.drop_hover_item.is_none();
             self.surface.fill_glass_capsule(
                 cx,
                 cy,
@@ -1626,7 +1650,7 @@ impl FlyoutWindow {
                 ch,
                 capsule_radius,
                 config.opacity,
-                false,
+                col_drop_active,
                 &config.accent_color,
                 config.native_acrylic,
             );
@@ -1889,13 +1913,32 @@ impl FlyoutWindow {
 
                     if tile_rect.y + tile_rect.h >= list_rect.y && tile_rect.y <= list_rect.y + list_rect.h {
                         let is_hover = self.hover_hit == FlyoutHit::Item(ci, fi);
+                        let is_drop_item = self.drop_hover_item == Some((ci, ei));
                         let is_sub_open = self.columns[ci].open_sub_path.as_deref() == Some(entry.path.as_str());
                         let is_drag_src = self
                             .drag_reorder
                             .map(|dr| dr.col_idx == ci && dr.src_idx == ei)
                             .unwrap_or(false);
 
-                        if is_drag_src {
+                        if is_drop_item {
+                            self.surface.fill_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                Color::from_hex(&config.accent_color, 0.28),
+                            );
+                            self.surface.stroke_rounded_rect(
+                                tile_rect.x,
+                                tile_rect.y,
+                                tile_rect.w,
+                                tile_rect.h,
+                                12.0 * s,
+                                accent,
+                                1.6 * s,
+                            );
+                        } else if is_drag_src {
                             self.surface.fill_rounded_rect(
                                 tile_rect.x,
                                 tile_rect.y,
@@ -2485,6 +2528,137 @@ impl FlyoutWindow {
         }
         None
     }
+    fn screen_to_local(&self, sx: i32, sy: i32) -> (f32, f32) {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut r).is_ok() } {
+            ((sx - r.left) as f32, (sy - r.top) as f32)
+        } else {
+            ((sx - self.window_bounds.x) as f32, (sy - self.window_bounds.y) as f32)
+        }
+    }
+
+    fn resolve_drop_target(&self, lx: f32, ly: f32) -> Option<(usize, Option<usize>, String)> {
+        if let FlyoutHit::Item(ci, fi) = self.hit_test(lx, ly) {
+            if let Some(col) = self.columns.get(ci) {
+                let filtered = col.filtered_indices();
+                if let Some(&ei) = filtered.get(fi) {
+                    if col.entries[ei].is_dir {
+                        return Some((ci, Some(ei), col.entries[ei].path.clone()));
+                    }
+                }
+                return Some((ci, None, col.folder_path.clone()));
+            }
+        }
+        for (ci, col) in self.columns.iter().enumerate() {
+            if col.col_rect.contains(lx, ly) {
+                return Some((ci, None, col.folder_path.clone()));
+            }
+        }
+        None
+    }
+
+    fn on_ole_drag_over(&mut self, sx: i32, sy: i32) -> windows::Win32::System::Ole::DROPEFFECT {
+        let (lx, ly) = self.screen_to_local(sx, sy);
+        self.pending_events.push(FlyoutEvent::Activity);
+        let resolved = self.resolve_drop_target(lx, ly);
+        let next_col = resolved.as_ref().map(|(ci, _, _)| *ci);
+        let next_item = resolved
+            .as_ref()
+            .and_then(|(ci, ei, _)| ei.map(|e| (*ci, e)));
+        if next_col != self.drop_hover_col || next_item != self.drop_hover_item {
+            self.drop_hover_col = next_col;
+            self.drop_hover_item = next_item;
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    crate::main_msg_hwnd(),
+                    crate::WM_FLYOUT_DIRTY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+        if resolved.is_some() {
+            effect_move()
+        } else {
+            windows::Win32::System::Ole::DROPEFFECT_NONE
+        }
+    }
+
+    fn on_ole_drag_leave(&mut self) {
+        if self.drop_hover_col.is_some() || self.drop_hover_item.is_some() {
+            self.drop_hover_col = None;
+            self.drop_hover_item = None;
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    crate::main_msg_hwnd(),
+                    crate::WM_FLYOUT_DIRTY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    fn on_ole_drop(&mut self, sx: i32, sy: i32, paths: Vec<String>) {
+        self.drop_hover_col = None;
+        self.drop_hover_item = None;
+        if paths.is_empty() {
+            return;
+        }
+        let (lx, ly) = self.screen_to_local(sx, sy);
+        let target = self
+            .resolve_drop_target(lx, ly)
+            .map(|(_, _, p)| p)
+            .or_else(|| self.columns.first().map(|c| c.folder_path.clone()));
+        if let Some(folder) = target {
+            self.pending_events.push(FlyoutEvent::DropFilesOnColumn {
+                target_folder: folder,
+                paths,
+            });
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    crate::main_msg_hwnd(),
+                    crate::WM_FLYOUT_DIRTY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+struct FlyoutDropCb {
+    hwnd: HWND,
+}
+
+impl DropTargetCallback for FlyoutDropCb {
+    fn on_drag_over(&self, screen_x: i32, screen_y: i32) -> windows::Win32::System::Ole::DROPEFFECT {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut FlyoutWindow;
+            if !ptr.is_null() {
+                return (*ptr).on_ole_drag_over(screen_x, screen_y);
+            }
+        }
+        windows::Win32::System::Ole::DROPEFFECT_NONE
+    }
+
+    fn on_drag_leave(&self) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut FlyoutWindow;
+            if !ptr.is_null() {
+                (*ptr).on_ole_drag_leave();
+            }
+        }
+    }
+
+    fn on_drop(&self, screen_x: i32, screen_y: i32, paths: Vec<String>) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut FlyoutWindow;
+            if !ptr.is_null() {
+                (*ptr).on_ole_drop(screen_x, screen_y, paths);
+            }
+        }
+    }
 }
 
 impl Drop for FlyoutWindow {
@@ -2493,6 +2667,7 @@ impl Drop for FlyoutWindow {
         unsafe {
             if !self.hwnd.0.is_null() {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                revoke_drop_target(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
             }
         }

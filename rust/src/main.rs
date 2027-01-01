@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -528,6 +528,7 @@ impl AppController {
                     self.schedule_hide_flyout(None);
                 }
                 FlyoutEvent::Activity => {
+                    self.cancel_close_timer();
                     self.reset_pinned_idle_timer();
                 }
                 FlyoutEvent::CloseRequested => {
@@ -1107,10 +1108,13 @@ impl AppController {
 }
 
 fn main() {
-    unsafe {
+    let mutex = unsafe {
         let mutex_name = wide_null("Local\\TrayDock_Rust_SingleInstance_Mutex");
-        let _mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
+        let h = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(handle) = h {
+                let _ = CloseHandle(handle);
+            }
             let cls = wide_null("TrayDockMsgHost");
             if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
                 if !existing.0.is_null() {
@@ -1120,12 +1124,19 @@ fn main() {
             return;
         }
         let _ = OleInitialize(None);
-    }
+        h
+    };
 
     let msg_hwnd = create_message_window();
     MAIN_MSG_HWND.store(msg_hwnd.0 as isize, Ordering::Relaxed);
 
     let Ok(mut app) = AppController::new(msg_hwnd) else {
+        unsafe {
+            if let Ok(handle) = mutex {
+                let _ = CloseHandle(handle);
+            }
+            OleUninitialize();
+        }
         return;
     };
 
@@ -1145,7 +1156,11 @@ fn main() {
         drop(app);
         let _ = DestroyWindow(msg_hwnd);
         OleUninitialize();
+        if let Ok(handle) = mutex {
+            let _ = CloseHandle(handle);
+        }
     }
+    std::process::exit(0);
 }
 
 fn create_message_window() -> HWND {

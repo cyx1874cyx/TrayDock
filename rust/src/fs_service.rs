@@ -18,6 +18,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::IO::CancelIoEx;
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHFileOperationW, ShellLink, FOF_ALLOWUNDO, FO_MOVE, SHFILEOPSTRUCTW,
 };
@@ -539,7 +540,9 @@ impl Drop for RootWatcher {
     fn drop(&mut self) {
         self.stop.store(true, AtomicOrdering::Relaxed);
         unsafe {
-            let _ = CloseHandle(HANDLE(self.dir_handle as *mut _));
+            let h = HANDLE(self.dir_handle as *mut _);
+            let _ = CancelIoEx(h, None);
+            let _ = CloseHandle(h);
         }
     }
 }

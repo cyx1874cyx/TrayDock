@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use windows::core::{implement, PCWSTR, Result};
 use windows::Win32::Foundation::{
     BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINTL, S_OK,
@@ -24,6 +25,24 @@ pub trait DropTargetCallback {
 #[implement(IDropTarget)]
 struct NativeDropTarget {
     cb: Box<dyn DropTargetCallback>,
+    has_files: Cell<bool>,
+}
+
+fn negotiate_effect(desired: DROPEFFECT, allowed: DROPEFFECT) -> DROPEFFECT {
+    if desired == DROPEFFECT_NONE {
+        return DROPEFFECT_NONE;
+    }
+    if (allowed.0 & desired.0) != 0 {
+        desired
+    } else if (allowed.0 & DROPEFFECT_MOVE.0) != 0 {
+        DROPEFFECT_MOVE
+    } else if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
+        DROPEFFECT_COPY
+    } else if (allowed.0 & DROPEFFECT_LINK.0) != 0 {
+        DROPEFFECT_LINK
+    } else {
+        DROPEFFECT_NONE
+    }
 }
 
 impl IDropTarget_Impl for NativeDropTarget_Impl {
@@ -35,8 +54,14 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
         let has_files = pdataobj.map(data_object_has_hdrop).unwrap_or(false);
+        self.has_files.set(has_files);
+        let allowed = if pdweffect.is_null() {
+            DROPEFFECT_MOVE
+        } else {
+            unsafe { *pdweffect }
+        };
         let effect = if has_files {
-            self.cb.on_drag_over(pt.x, pt.y)
+            negotiate_effect(self.cb.on_drag_over(pt.x, pt.y), allowed)
         } else {
             DROPEFFECT_NONE
         };
@@ -54,7 +79,16 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let effect = self.cb.on_drag_over(pt.x, pt.y);
+        let allowed = if pdweffect.is_null() {
+            DROPEFFECT_MOVE
+        } else {
+            unsafe { *pdweffect }
+        };
+        let effect = if self.has_files.get() {
+            negotiate_effect(self.cb.on_drag_over(pt.x, pt.y), allowed)
+        } else {
+            DROPEFFECT_NONE
+        };
         if !pdweffect.is_null() {
             unsafe {
                 *pdweffect = effect;
@@ -64,6 +98,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
+        self.has_files.set(false);
         self.cb.on_drag_leave();
         Ok(())
     }
@@ -75,13 +110,19 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
+        let allowed = if pdweffect.is_null() {
+            DROPEFFECT_MOVE
+        } else {
+            unsafe { *pdweffect }
+        };
+        self.has_files.set(false);
         let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
         self.cb.on_drag_leave();
         if !paths.is_empty() {
             self.cb.on_drop(pt.x, pt.y, paths);
             if !pdweffect.is_null() {
                 unsafe {
-                    *pdweffect = DROPEFFECT_MOVE;
+                    *pdweffect = negotiate_effect(DROPEFFECT_MOVE, allowed);
                 }
             }
         } else if !pdweffect.is_null() {
@@ -133,7 +174,11 @@ fn extract_hdrop_paths(obj: &IDataObject) -> Vec<String> {
 }
 
 pub fn register_drop_target(hwnd: HWND, cb: Box<dyn DropTargetCallback>) -> bool {
-    let target: IDropTarget = NativeDropTarget { cb }.into();
+    let target: IDropTarget = NativeDropTarget {
+        cb,
+        has_files: Cell::new(false),
+    }
+    .into();
     unsafe { RegisterDragDrop(hwnd, &target).is_ok() }
 }
 

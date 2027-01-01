@@ -10,7 +10,7 @@ use crate::taskbar::{
 };
 use std::time::Instant;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -19,12 +19,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetWindowLongPtrW, IsWindow, LoadCursorW, RegisterClassExW, SetCursor,
-    SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
-    GWLP_USERDATA, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, MF_SEPARATOR,
-    MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_TOPALIGN, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, LoadCursorW, RegisterClassExW,
+    SetCursor, SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TrackPopupMenu, GWLP_USERDATA, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
+    MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -198,8 +198,8 @@ impl DockWindow {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         }
 
-        register_drop_target(hwnd, Box::new(DockDropCb { hwnd }));
         dock.sync_parent(config);
+        register_drop_target(hwnd, Box::new(DockDropCb { hwnd }));
         Ok(dock)
     }
 
@@ -218,6 +218,9 @@ impl DockWindow {
         if want_embed != actual_embedded || want_embed != self.embedded {
             if embed_as_taskbar_child(self.hwnd, want_embed) {
                 self.embedded = want_embed;
+                // Re-bind OLE drop target after reparenting so ole32 sees the updated hierarchy
+                revoke_drop_target(self.hwnd);
+                register_drop_target(self.hwnd, Box::new(DockDropCb { hwnd: self.hwnd }));
             }
         }
         if !self.embedded && config.always_on_top {
@@ -1129,9 +1132,17 @@ impl DockWindow {
         None
     }
 
+    fn screen_to_local(&self, sx: i32, sy: i32) -> (f32, f32) {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut r).is_ok() } {
+            ((sx - r.left) as f32, (sy - r.top) as f32)
+        } else {
+            ((sx - self.screen_bounds.x) as f32, (sy - self.screen_bounds.y) as f32)
+        }
+    }
+
     fn folder_index_at_screen(&self, sx: i32, sy: i32) -> Option<usize> {
-        let lx = (sx - self.screen_bounds.x) as f32;
-        let ly = (sy - self.screen_bounds.y) as f32;
+        let (lx, ly) = self.screen_to_local(sx, sy);
         if let HitTarget::Folder(idx) = self.hit_test(lx, ly) {
             return Some(idx);
         }
@@ -1157,8 +1168,7 @@ impl DockWindow {
     }
 
     fn on_ole_drag_over(&mut self, sx: i32, sy: i32) -> windows::Win32::System::Ole::DROPEFFECT {
-        let lx = (sx - self.screen_bounds.x) as f32;
-        let ly = (sy - self.screen_bounds.y) as f32;
+        let (lx, ly) = self.screen_to_local(sx, sy);
         let next_idx = self.folder_index_at_screen(sx, sy);
         self.mouse_pos = Some((lx, ly));
         if next_idx != self.drop_hover_index || self.wave_enabled {
