@@ -1,6 +1,6 @@
 [package]
 name = "traydock"
-version = "2.2.4"
+version = "2.3.0"
 edition = "2021"
 
 [[bin]]
@@ -29,6 +29,7 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

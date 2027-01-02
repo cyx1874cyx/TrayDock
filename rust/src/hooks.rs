@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 use std::time::{Duration, Instant};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -13,10 +14,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsWindowVisible, PostMessageW, PostThreadMessageW, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, EVENT_SYSTEM_CAPTUREEND,
-    EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_FOREGROUND, GA_PARENT, GWL_STYLE, GW_HWNDPREV, HHOOK,
-    HWND_TOP, HWND_TOPMOST, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WS_CHILD,
+    EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_FOREGROUND, GA_PARENT, GWL_EXSTYLE, GWL_STYLE,
+    GW_HWNDPREV, HHOOK, HWND_TOP, HWND_TOPMOST, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+    WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,18 +49,35 @@ pub fn set_watched_dock(hwnd: HWND) {
     WATCHED_DOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
 }
 
+fn is_window_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+    }
+}
+
 pub fn classify_foreground(fg: HWND) -> ForegroundState {
     if fg.0.is_null() {
         return ForegroundState::Normal;
     }
     unsafe {
+        if !IsWindowVisible(fg).as_bool() || is_window_cloaked(fg) {
+            return ForegroundState::Normal;
+        }
         let mut cls_buf = [0u16; 64];
         let len = GetClassNameW(fg, &mut cls_buf) as usize;
         let cls = String::from_utf16_lossy(&cls_buf[..len]);
         if cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" {
             return ForegroundState::Taskbar;
         }
-        if cls == "Progman" || cls == "WorkerW" {
+        if cls == "Progman" || cls == "WorkerW" || cls == "TrayDockNativeDock" || cls == "TrayDockNativeFlyout" {
             return ForegroundState::Normal;
         }
 
@@ -78,6 +97,11 @@ pub fn classify_foreground(fg: HWND) -> ForegroundState {
                     return ForegroundState::Taskbar;
                 }
             }
+        }
+
+        let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
+        if (ex & (WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0)) != 0 {
+            return ForegroundState::Normal;
         }
 
         let mut r = RECT::default();

@@ -12,6 +12,7 @@ mod render;
 mod settings_win;
 mod taskbar;
 mod tray;
+mod updater;
 
 use crate::config::{set_auto_start, ConfigStore, PinnedFolder};
 use crate::dialogs::{
@@ -42,8 +43,13 @@ use crate::taskbar::{detect_taskbar_edge, resolve_dock_edge, RectI};
 use crate::tray::{
     TrayIcon, CMD_TRAY_QUIT, CMD_TRAY_REFRESH, CMD_TRAY_SETTINGS, CMD_TRAY_TOGGLE_DOCK,
 };
+use crate::updater::{
+    check_latest_release, cleanup_old_exe, download_update_to_staged, replace_current_exe,
+    UpdateProgress, CURRENT_VERSION,
+};
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -75,6 +81,7 @@ pub const WM_SETTINGS_RESIZED: u32 = WM_APP + 9;
 pub const WM_DOCK_DIRTY: u32 = WM_APP + 10;
 pub const WM_FILES_MOVED: u32 = WM_APP + 11;
 pub const WM_ACTIVATE_INSTANCE: u32 = WM_APP + 12;
+pub const WM_UPDATE_EVENT: u32 = WM_APP + 13;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_HOVER_OPEN: usize = 2;
@@ -93,10 +100,16 @@ pub fn main_msg_hwnd() -> HWND {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FullState<'a> {
+    app_version: &'static str,
     config: &'a config::AppConfig,
     edge: &'static str,
     detected_taskbar_edge: &'static str,
     folders: &'a [DockFolder],
+}
+
+enum UpdateWorkerMsg {
+    Progress(UpdateProgress),
+    ReadyToRestart(PathBuf),
 }
 
 struct PendingHover {
@@ -116,6 +129,9 @@ struct AppController {
     root_watcher: Option<RootWatcher>,
     settings_win: Option<SettingsWindow>,
     settings_ipc_queue: Arc<Mutex<Vec<String>>>,
+    update_queue: Arc<Mutex<Vec<UpdateWorkerMsg>>>,
+    update_busy: bool,
+    restart_exe_after_quit: Option<PathBuf>,
 
     folders: Vec<DockFolder>,
     is_mouse_in_dock: bool,
@@ -163,6 +179,9 @@ impl AppController {
             root_watcher,
             settings_win: None,
             settings_ipc_queue: Arc::new(Mutex::new(Vec::new())),
+            update_queue: Arc::new(Mutex::new(Vec::new())),
+            update_busy: false,
+            restart_exe_after_quit: None,
             folders,
             is_mouse_in_dock: false,
             is_mouse_in_flyout: false,
@@ -193,6 +212,7 @@ impl AppController {
         let edge = resolve_dock_edge(&self.config_store.data.dock_edge);
         let detected = detect_taskbar_edge();
         let st = FullState {
+            app_version: CURRENT_VERSION,
             config: &self.config_store.data,
             edge: edge.as_str(),
             detected_taskbar_edge: detected.as_str(),
@@ -833,11 +853,147 @@ impl AppController {
                     self.refresh_folders_and_ui();
                     self.full_state_json()
                 }
+                "app:check-update" => {
+                    self.start_check_update();
+                    "true".to_string()
+                }
+                "app:install-update" => {
+                    if let Some(url) = args.first().and_then(|x| x.as_str()) {
+                        let size = args.get(1).and_then(|x| x.as_u64()).unwrap_or(0);
+                        self.start_install_update(url.to_string(), size);
+                    }
+                    "true".to_string()
+                }
+                "app:open-url" => {
+                    if let Some(url) = args.first().and_then(|x| x.as_str()) {
+                        if url.starts_with("https://") || url.starts_with("http://") {
+                            open_path(url);
+                        }
+                    }
+                    "true".to_string()
+                }
                 _ => "null".to_string(),
             };
 
             if let Some(ref sw) = self.settings_win {
                 sw.resolve_ipc(id, &resp_json);
+            }
+        }
+    }
+
+    fn emit_update_progress(&self, p: &UpdateProgress) {
+        if let Some(ref sw) = self.settings_win {
+            if let Ok(json) = serde_json::to_string(p) {
+                sw.push_update_status(&json);
+            }
+        }
+    }
+
+    fn start_check_update(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.emit_update_progress(&UpdateProgress::Checking);
+        let queue = self.update_queue.clone();
+        let hwnd_raw = self.msg_hwnd.0 as usize;
+        let _ = std::thread::Builder::new()
+            .name("update-check".to_string())
+            .spawn(move || {
+                let msg = match check_latest_release() {
+                    Ok(info) if info.has_update => UpdateProgress::Available { info },
+                    Ok(info) => UpdateProgress::UpToDate {
+                        current_version: info.current_version,
+                        latest_version: info.latest_version,
+                    },
+                    Err(message) => UpdateProgress::Error { message },
+                };
+                if let Ok(mut q) = queue.lock() {
+                    q.push(UpdateWorkerMsg::Progress(msg));
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_UPDATE_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+    }
+
+    fn start_install_update(&mut self, download_url: String, asset_size: u64) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.emit_update_progress(&UpdateProgress::Downloading {
+            downloaded: 0,
+            total: asset_size,
+            percent: 0,
+        });
+        let queue = self.update_queue.clone();
+        let hwnd_raw = self.msg_hwnd.0 as usize;
+        let _ = std::thread::Builder::new()
+            .name("update-download".to_string())
+            .spawn(move || {
+                let push = |m: UpdateWorkerMsg| {
+                    if let Ok(mut q) = queue.lock() {
+                        q.push(m);
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_UPDATE_EVENT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                };
+                match download_update_to_staged(&download_url, asset_size, |dl, tot, pct| {
+                    push(UpdateWorkerMsg::Progress(UpdateProgress::Downloading {
+                        downloaded: dl,
+                        total: tot,
+                        percent: pct,
+                    }));
+                }) {
+                    Ok(staged) => push(UpdateWorkerMsg::ReadyToRestart(staged)),
+                    Err(message) => push(UpdateWorkerMsg::Progress(UpdateProgress::Error { message })),
+                }
+            });
+    }
+
+    fn process_update_events(&mut self) {
+        let msgs: Vec<UpdateWorkerMsg> = if let Ok(mut q) = self.update_queue.lock() {
+            q.drain(..).collect()
+        } else {
+            return;
+        };
+        for m in msgs {
+            match m {
+                UpdateWorkerMsg::Progress(p) => {
+                    if !matches!(p, UpdateProgress::Checking | UpdateProgress::Downloading { .. } | UpdateProgress::Installing) {
+                        self.update_busy = false;
+                    }
+                    self.emit_update_progress(&p);
+                }
+                UpdateWorkerMsg::ReadyToRestart(staged) => {
+                    self.emit_update_progress(&UpdateProgress::Installing);
+                    match replace_current_exe(&staged) {
+                        Ok(new_exe) => {
+                            self.restart_exe_after_quit = Some(new_exe);
+                            self.prepare_quit();
+                            unsafe {
+                                PostQuitMessage(0);
+                            }
+                            return;
+                        }
+                        Err(message) => {
+                            self.update_busy = false;
+                            self.emit_update_progress(&UpdateProgress::Error { message });
+                        }
+                    }
+                }
             }
         }
     }
@@ -992,6 +1148,8 @@ impl AppController {
                     let in_dock = self.dock.screen_bounds.contains(x, y, 6);
                     let in_cap = self.flyout.contains_screen_point(x, y, 8);
                     if !in_dock && !in_cap {
+                        self.is_mouse_in_dock = false;
+                        self.dock.clear_hover();
                         self.hide_flyout();
                     }
                 }
@@ -999,13 +1157,16 @@ impl AppController {
             }
             WM_FG_STATE_CHANGED => {
                 let is_fs = wparam.0 as u32 == ForegroundState::Fullscreen as u32;
-                if is_fs && !self.was_fullscreen {
+                // Embedded dock is a child of Shell_TrayWnd (Windows already hides the taskbar in true fullscreen).
+                // Never make an embedded dock click-through, otherwise visible icons stop responding to hover.
+                let want_click_through = is_fs && !self.dock.embedded;
+                if want_click_through && !self.was_fullscreen {
                     self.was_fullscreen = true;
                     self.dock.set_click_through(true);
                     if self.flyout.visible {
                         self.hide_flyout();
                     }
-                } else if !is_fs && self.was_fullscreen {
+                } else if !want_click_through && self.was_fullscreen {
                     self.was_fullscreen = false;
                     self.dock.set_click_through(false);
                 }
@@ -1023,6 +1184,10 @@ impl AppController {
             }
             WM_SETTINGS_CLOSED => {
                 self.settings_win = None;
+                return true;
+            }
+            WM_UPDATE_EVENT => {
+                self.process_update_events();
                 return true;
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
@@ -1095,6 +1260,8 @@ impl AppController {
                     TIMER_WATCHDOG => {
                         if self.ensure_dock_alive() {
                             self.tray.add_to_shell();
+                        } else if self.dock.visible {
+                            hooks::raise_if_below_taskbar(self.dock.hwnd);
                         }
                     }
                     _ => {}
@@ -1108,6 +1275,7 @@ impl AppController {
 }
 
 fn main() {
+    cleanup_old_exe();
     let mutex = unsafe {
         let mutex_name = wide_null("Local\\TrayDock_Rust_SingleInstance_Mutex");
         let h = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
@@ -1152,12 +1320,16 @@ fn main() {
             }
         }
         SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, 0);
+        let restart_exe = app.restart_exe_after_quit.take();
         app.prepare_quit();
         drop(app);
         let _ = DestroyWindow(msg_hwnd);
         OleUninitialize();
         if let Ok(handle) = mutex {
             let _ = CloseHandle(handle);
+        }
+        if let Some(exe) = restart_exe {
+            let _ = Command::new(&exe).spawn();
         }
     }
     std::process::exit(0);

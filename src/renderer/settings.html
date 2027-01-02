@@ -16,6 +16,7 @@
         </span>
         <span class="md-brand-title">TrayDock</span>
         <span class="md-brand-sub">偏好设置</span>
+        <span class="md-version-pill" id="app-version-pill">v2.3.0</span>
       </div>
     </header>
 
@@ -421,6 +422,28 @@
                 <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
               </label>
             </div>
+          </div>
+
+          <div class="md-section-label">软件更新</div>
+          <div class="md-card">
+            <div class="md-list-row">
+              <div class="md-row-text">
+                <div class="md-row-title" id="update-status-title">当前版本 v2.3.0</div>
+                <div class="md-row-desc" id="update-status-desc">点击右侧按钮检查 GitHub 最新版本，支持一键自动下载、替换并重启</div>
+              </div>
+              <div class="md-btn-group">
+                <button id="btn-open-release" class="md-btn-outlined hidden">发布页</button>
+                <button id="btn-check-update" class="md-btn-tonal">检查更新</button>
+                <button id="btn-install-update" class="md-btn-filled hidden">下载并重启更新</button>
+              </div>
+            </div>
+            <div id="update-progress-wrap" class="update-progress-wrap hidden">
+              <div class="update-progress-track">
+                <div id="update-progress-fill" class="update-progress-fill"></div>
+              </div>
+              <span id="update-progress-text" class="update-progress-text">0%</span>
+            </div>
+            <div id="update-notes" class="update-notes hidden"></div>
           </div>
         </section>
       </main>

@@ -30,6 +30,7 @@ const BRIDGE_JS: &str = r#"
   const pending = new Map();
   const stateListeners = [];
   const focusIconListeners = [];
+  const updateListeners = [];
 
   window.__trayDockResolve = function(id, jsonStr) {
     const cb = pending.get(id);
@@ -46,6 +47,12 @@ const BRIDGE_JS: &str = r#"
 
   window.__trayDockEmitFocusIcon = function(pathStr) {
     focusIconListeners.forEach(fn => { try { fn(pathStr); } catch {} });
+  };
+
+  window.__trayDockEmitUpdate = function(jsonStr) {
+    let data = null;
+    try { data = JSON.parse(jsonStr); } catch { return; }
+    updateListeners.forEach(fn => { try { fn(data); } catch {} });
   };
 
   function invoke(method, args) {
@@ -68,8 +75,12 @@ const BRIDGE_JS: &str = r#"
     updateFolderMeta: (p, meta) => invoke('folder:update-meta', [p, meta]),
     pickCustomIcon: (p) => invoke('dialog:pick-custom-icon', [p]),
     refreshAll: () => invoke('app:refresh'),
+    checkUpdate: () => invoke('app:check-update'),
+    installUpdate: (downloadUrl, assetSize) => invoke('app:install-update', [downloadUrl, assetSize || 0]),
+    openUrl: (url) => invoke('app:open-url', [url]),
     onStateUpdated: (cb) => { stateListeners.push(cb); return () => {}; },
-    onFocusFolderIcon: (cb) => { focusIconListeners.push(cb); return () => {}; }
+    onFocusFolderIcon: (cb) => { focusIconListeners.push(cb); return () => {}; },
+    onUpdateStatus: (cb) => { updateListeners.push(cb); return () => {}; }
   };
 })();
 "#;
@@ -227,6 +238,12 @@ impl SettingsWindow {
     pub fn focus_folder_icon(&self, folder_path: &str) {
         let escaped = serde_json::to_string(folder_path).unwrap_or_else(|_| "\"\"".to_string());
         let script = format!("window.__trayDockEmitFocusIcon({escaped});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
+    pub fn push_update_status(&self, status_json: &str) {
+        let escaped = serde_json::to_string(status_json).unwrap_or_else(|_| "\"{}\"".to_string());
+        let script = format!("window.__trayDockEmitUpdate({escaped});");
         let _ = self.webview.evaluate_script(&script);
     }
 }

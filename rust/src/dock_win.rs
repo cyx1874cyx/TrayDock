@@ -329,6 +329,14 @@ impl DockWindow {
         self.active_folder = path;
     }
 
+    pub fn clear_hover(&mut self) {
+        self.hover_target = HitTarget::None;
+        self.pressed_target = HitTarget::None;
+        self.mouse_inside = false;
+        self.mouse_pos = None;
+        self.recompute_target_scales();
+    }
+
     pub fn set_click_through(&self, ignore: bool) {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_TRANSPARENT};

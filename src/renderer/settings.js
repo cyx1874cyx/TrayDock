@@ -7,6 +7,7 @@ const EDGE_LABELS = {
 
 let state = null;
 let editingFolder = null;
+let latestUpdateInfo = null;
 
 function renderFolderPreviewHtml(f) {
   if (f.customIcon) {
@@ -65,7 +66,16 @@ document.querySelectorAll('.md-nav-pill').forEach((btn) => {
 
 function renderSettings(s) {
   state = s;
-  const { config, folders, detectedTaskbarEdge } = s;
+  const { config, folders, detectedTaskbarEdge, appVersion } = s;
+
+  if (appVersion) {
+    const vPill = document.getElementById('app-version-pill');
+    if (vPill) vPill.textContent = `v${appVersion}`;
+    if (!latestUpdateInfo) {
+      const uTitle = document.getElementById('update-status-title');
+      if (uTitle) uTitle.textContent = `当前版本 v${appVersion}`;
+    }
+  }
 
   // Apply accent
   document.documentElement.style.setProperty('--accent', config.accentColor || '#38bdf8');
@@ -428,6 +438,121 @@ document.getElementById('chk-close-after-launch').addEventListener('change', (e)
 document.getElementById('chk-auto-start').addEventListener('change', (e) => {
   window.trayDock.updateConfig({ autoStart: e.target.checked });
 });
+
+// Software update UI
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function handleUpdateStatus(msg) {
+  if (!msg || !msg.state) return;
+  const titleEl = document.getElementById('update-status-title');
+  const descEl = document.getElementById('update-status-desc');
+  const btnCheck = document.getElementById('btn-check-update');
+  const btnInstall = document.getElementById('btn-install-update');
+  const btnRelease = document.getElementById('btn-open-release');
+  const progWrap = document.getElementById('update-progress-wrap');
+  const progFill = document.getElementById('update-progress-fill');
+  const progText = document.getElementById('update-progress-text');
+  const notesEl = document.getElementById('update-notes');
+  const curVer = state?.appVersion || '2.3.0';
+
+  if (msg.state === 'checking') {
+    btnCheck.disabled = true;
+    btnCheck.textContent = '检查中...';
+    btnInstall.classList.add('hidden');
+    progWrap.classList.add('hidden');
+    titleEl.textContent = `当前版本 v${curVer}`;
+    descEl.textContent = '正在连接 GitHub 检查最新版本...';
+  } else if (msg.state === 'upToDate') {
+    latestUpdateInfo = null;
+    btnCheck.disabled = false;
+    btnCheck.textContent = '重新检查';
+    btnInstall.classList.add('hidden');
+    btnRelease.classList.add('hidden');
+    progWrap.classList.add('hidden');
+    notesEl.classList.add('hidden');
+    titleEl.textContent = `已是最新版本（v${msg.currentVersion}）`;
+    descEl.textContent = `GitHub 最新版本为 v${msg.latestVersion}，无需更新`;
+  } else if (msg.state === 'available' && msg.info) {
+    latestUpdateInfo = msg.info;
+    btnCheck.disabled = false;
+    btnCheck.textContent = '重新检查';
+    btnInstall.disabled = false;
+    btnInstall.textContent = '下载并重启更新';
+    btnInstall.classList.remove('hidden');
+    btnRelease.classList.remove('hidden');
+    progWrap.classList.add('hidden');
+    const sizeTxt = msg.info.assetSize ? ` · ${formatBytes(msg.info.assetSize)}` : '';
+    titleEl.textContent = `发现新版本 v${msg.info.latestVersion}${sizeTxt}`;
+    descEl.textContent = msg.info.releaseTitle || `当前 v${msg.info.currentVersion}，点击右侧即可自动下载替换并重启`;
+    if (msg.info.releaseNotes && msg.info.releaseNotes.trim()) {
+      notesEl.textContent = msg.info.releaseNotes.trim();
+      notesEl.classList.remove('hidden');
+    } else {
+      notesEl.classList.add('hidden');
+    }
+  } else if (msg.state === 'downloading') {
+    btnCheck.disabled = true;
+    btnInstall.disabled = true;
+    btnInstall.textContent = '下载中...';
+    progWrap.classList.remove('hidden');
+    const pct = Math.max(0, Math.min(100, msg.percent || 0));
+    progFill.style.width = `${pct}%`;
+    progText.textContent = `${pct}%`;
+    const dlTxt = msg.total > 0
+      ? `${formatBytes(msg.downloaded)} / ${formatBytes(msg.total)}`
+      : formatBytes(msg.downloaded);
+    descEl.textContent = `正在下载更新包（${dlTxt}）...`;
+  } else if (msg.state === 'installing') {
+    btnCheck.disabled = true;
+    btnInstall.disabled = true;
+    btnInstall.textContent = '正在重启...';
+    progWrap.classList.remove('hidden');
+    progFill.style.width = '100%';
+    progText.textContent = '100%';
+    descEl.textContent = '下载完成，正在自动替换程序并重启 TrayDock...';
+  } else if (msg.state === 'error') {
+    btnCheck.disabled = false;
+    btnCheck.textContent = '重试检查';
+    if (latestUpdateInfo) {
+      btnInstall.disabled = false;
+      btnInstall.textContent = '重试下载更新';
+      btnInstall.classList.remove('hidden');
+    }
+    progWrap.classList.add('hidden');
+    descEl.textContent = `更新失败：${msg.message || '未知错误'}`;
+  }
+}
+
+const btnCheckUpdateEl = document.getElementById('btn-check-update');
+if (btnCheckUpdateEl) {
+  btnCheckUpdateEl.addEventListener('click', () => {
+    window.trayDock.checkUpdate();
+  });
+}
+
+const btnInstallUpdateEl = document.getElementById('btn-install-update');
+if (btnInstallUpdateEl) {
+  btnInstallUpdateEl.addEventListener('click', () => {
+    if (!latestUpdateInfo || !latestUpdateInfo.downloadUrl) return;
+    window.trayDock.installUpdate(latestUpdateInfo.downloadUrl, latestUpdateInfo.assetSize || 0);
+  });
+}
+
+const btnOpenReleaseEl = document.getElementById('btn-open-release');
+if (btnOpenReleaseEl) {
+  btnOpenReleaseEl.addEventListener('click', () => {
+    const url = latestUpdateInfo?.releaseUrl || 'https://github.com/cyx1874cyx/TrayDock/releases/latest';
+    window.trayDock.openUrl(url);
+  });
+}
+
+if (window.trayDock.onUpdateStatus) {
+  window.trayDock.onUpdateStatus(handleUpdateStatus);
+}
 
 window.trayDock.onStateUpdated(renderSettings);
 window.trayDock.getState().then(renderSettings);
